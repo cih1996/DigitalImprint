@@ -14,7 +14,7 @@ import 'package:sqflite/sqflite.dart';
 
 const appVersion = '0.1.0';
 
-typedef Row = Map<String, dynamic>;
+typedef Json = Map<String, dynamic>;
 
 String nowIso() => DateTime.now().toUtc().toIso8601String();
 
@@ -69,8 +69,8 @@ const _ddl = [
 
 const _jsonCols = {'audio_ids', 'label', 'data', 'meta'};
 
-Row _decode(Map<String, Object?> r) {
-  final m = Row.from(r);
+Json _decode(Map<String, Object?> r) {
+  final m = Json.from(r);
   for (final k in _jsonCols) {
     final v = m[k];
     if (v is String) {
@@ -99,7 +99,7 @@ class Store {
     );
   }
 
-  Future<List<Row>> _q(String sql, [List<Object?> args = const []]) async =>
+  Future<List<Json>> _q(String sql, [List<Object?> args = const []]) async =>
       (await db.rawQuery(sql, args)).map(_decode).toList();
 
   // ---------- 设置 ----------
@@ -158,16 +158,16 @@ class Store {
     return id;
   }
 
-  Future<Row?> getEntry(String id) async {
+  Future<Json?> getEntry(String id) async {
     final r = await _q('SELECT * FROM entries WHERE id=?', [id]);
     return r.isEmpty ? null : r.first;
   }
 
-  Future<List<Row>> sessionEntries(String sid) =>
+  Future<List<Json>> sessionEntries(String sid) =>
       _q('SELECT * FROM entries WHERE session_id=? ORDER BY id', [sid]);
 
   /// 记录列表，新的在前，带上音频和标注。mode 为空表示全部。
-  Future<List<Row>> entries({String? mode, String? beforeId, int limit = 50, bool userOnly = true}) async {
+  Future<List<Json>> entries({String? mode, String? beforeId, int limit = 50, bool userOnly = true}) async {
     final where = <String>[];
     final args = <Object?>[];
     if (userOnly) where.add("role='user'");
@@ -188,8 +188,8 @@ class Store {
     return rows;
   }
 
-  Future<void> expandAudio(Row e) async {
-    final out = <Row>[];
+  Future<void> expandAudio(Json e) async {
+    final out = <Json>[];
     for (final id in (e['audio_ids'] as List? ?? const [])) {
       final a = await getAudio(id as String);
       if (a != null) {
@@ -223,12 +223,12 @@ class Store {
     return id;
   }
 
-  Future<Row?> getAudio(String id) async {
+  Future<Json?> getAudio(String id) async {
     final r = await _q('SELECT * FROM audio WHERE id=?', [id]);
     return r.isEmpty ? null : r.first;
   }
 
-  File audioFile(Row a) => File(p.join(root.path, a['path'] as String));
+  File audioFile(Json a) => File(p.join(root.path, a['path'] as String));
 
   Future<void> attachAudio(String audioId, String entryId, {String? group}) => db.update(
       'audio', {'entry_id': entryId, 'variant_group_id': group},
@@ -249,12 +249,12 @@ class Store {
         'model': model,
       });
 
-  Future<List<Row>> labels(String audioId) =>
+  Future<List<Json>> labels(String audioId) =>
       _q('SELECT * FROM voice_labels WHERE audio_id=? ORDER BY id', [audioId]);
 
   /// 一段音频当前生效的标注：本人标的优先，其次 AI 猜的；同来源取最新。
-  static Row? bestLabel(List<Row> ls) {
-    Row? best;
+  static Json? bestLabel(List<Json> ls) {
+    Json? best;
     for (final l in ls) {
       if (l['source'] == 'user' || best == null || best['source'] != 'user') best = l;
     }
@@ -291,12 +291,12 @@ class Store {
         'created_at': nowIso(),
       });
 
-  Future<List<Row>> questionLogAgg() =>
+  Future<List<Json>> questionLogAgg() =>
       _q('SELECT question_id, COUNT(*) AS n, MAX(created_at) AS last FROM question_log GROUP BY question_id');
 
   // ---------- 提取层 ----------
 
-  Future<Row?> getEpisode(String sid) async {
+  Future<Json?> getEpisode(String sid) async {
     final r = await _q('SELECT * FROM episodes WHERE session_id=?', [sid]);
     return r.isEmpty ? null : r.first;
   }
@@ -305,18 +305,18 @@ class Store {
       'episodes', {'session_id': sid, 'updated_at': nowIso(), 'data': jsonEncode(data), 'model': model},
       conflictAlgorithm: ConflictAlgorithm.replace);
 
-  Future<List<Row>> episodes() => _q('SELECT * FROM episodes ORDER BY session_id DESC');
+  Future<List<Json>> episodes() => _q('SELECT * FROM episodes ORDER BY session_id DESC');
 
   Future<void> upsertTags(String entryId, Map data, String model) => db.insert(
       'tags', {'entry_id': entryId, 'updated_at': nowIso(), 'data': jsonEncode(data), 'model': model},
       conflictAlgorithm: ConflictAlgorithm.replace);
 
-  Future<Row?> tagsFor(String entryId) async {
+  Future<Json?> tagsFor(String entryId) async {
     final r = await _q('SELECT * FROM tags WHERE entry_id=?', [entryId]);
     return r.isEmpty ? null : r.first;
   }
 
-  Future<List<Row>> allTags() => _q('SELECT * FROM tags ORDER BY entry_id');
+  Future<List<Json>> allTags() => _q('SELECT * FROM tags ORDER BY entry_id');
 
   Future<void> touchPeople(dynamic people) async {
     if (people is! List) return;
@@ -335,13 +335,13 @@ class Store {
     }
   }
 
-  Future<List<Row>> people() => _q('SELECT * FROM people ORDER BY mentions DESC');
+  Future<List<Json>> people() => _q('SELECT * FROM people ORDER BY mentions DESC');
 
   Future<void> setJob(String entryId, String status, [String? error]) => db.insert(
       'jobs', {'entry_id': entryId, 'status': status, 'error': error, 'updated_at': nowIso()},
       conflictAlgorithm: ConflictAlgorithm.replace);
 
-  Future<List<Row>> openJobs() => _q("SELECT * FROM jobs WHERE status!='done' ORDER BY entry_id");
+  Future<List<Json>> openJobs() => _q("SELECT * FROM jobs WHERE status!='done' ORDER BY entry_id");
 
   // ---------- 聊天窗口 ----------
 
@@ -358,13 +358,13 @@ class Store {
       db.update('chat', {'meta': jsonEncode(meta)}, where: 'id=?', whereArgs: [id]);
 
   /// 聊天记录，新的在前。
-  Future<List<Row>> chatPage({int? beforeId, int limit = 40}) => beforeId == null
+  Future<List<Json>> chatPage({int? beforeId, int limit = 40}) => beforeId == null
       ? _q('SELECT * FROM chat ORDER BY id DESC LIMIT ?', [limit])
       : _q('SELECT * FROM chat WHERE id<? ORDER BY id DESC LIMIT ?', [beforeId, limit]);
 
   // ---------- 统计 ----------
 
-  Future<Row> stats() async {
+  Future<Json> stats() async {
     final entries = await _q("SELECT mode, question_id, skipped FROM entries WHERE role='user'");
     final byMode = <String, int>{};
     final byDim = <String, int>{};
@@ -375,7 +375,7 @@ class Store {
     }
     final audios = await _q('SELECT id, duration_ms, bytes FROM audio');
     final ls = await _q('SELECT audio_id, source, label FROM voice_labels ORDER BY id');
-    final byAudio = <String, List<Row>>{};
+    final byAudio = <String, List<Json>>{};
     for (final l in ls) {
       byAudio.putIfAbsent(l['audio_id'] as String, () => []).add(l);
     }
@@ -410,7 +410,7 @@ class Store {
 
   // ---------- 导出和清空 ----------
 
-  Future<List<Row>> dump(String table, String order) => _q('SELECT * FROM $table ORDER BY $order');
+  Future<List<Json>> dump(String table, String order) => _q('SELECT * FROM $table ORDER BY $order');
 
   Future<void> wipeAll() async {
     for (final t in [

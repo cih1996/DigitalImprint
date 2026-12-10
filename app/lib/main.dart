@@ -1,5 +1,5 @@
 // 数字印记：本机版。三个页签：对话、印记、我的。数据全部存在手机里。
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'chat_page.dart';
 import 'db.dart';

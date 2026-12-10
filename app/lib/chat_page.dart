@@ -6,7 +6,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -16,7 +16,7 @@ import 'engine.dart';
 import 'ui.dart';
 
 class ChatItem {
-  ChatItem(Row r)
+  ChatItem(Json r)
       : id = r['id'] as int,
         t = r['t'] as int,
         who = r['who'] as String,
@@ -52,7 +52,7 @@ class ChatPageState extends State<ChatPage> {
   bool _historyDone = false, _loadingMore = false, _noLlmNoted = false;
   Map<String, dynamic>? _flow;
   Map<String, bool> _consents = {};
-  final _labels = <String, List<Row>>{};
+  final _labels = <String, List<Json>>{};
 
   final _input = TextEditingController();
   final _focus = FocusNode();
@@ -196,7 +196,7 @@ class ChatPageState extends State<ChatPage> {
 
   Future<void> _treehole(ChatItem item, {String? text, String? audioId}) async {
     setState(() => _typing = true);
-    Row res;
+    Json res;
     try {
       res = await engine.treehole(sessionId: await _getSid(), text: text, audioId: audioId, thought: _thought);
     } catch (e) {
@@ -283,7 +283,7 @@ class ChatPageState extends State<ChatPage> {
     await _setFlow(null);
     setState(() => _typing = true);
     final audios = (f['audios'] as List).cast<String>();
-    Row res;
+    Json res;
     try {
       res = await engine.answer(
         questionId: (f['q'] as Map)['id'] as String,
@@ -302,8 +302,8 @@ class ChatPageState extends State<ChatPage> {
       await _loadLabels(a);
     }
     final gap = f['thought'] != null && (f['said'] as List).isNotEmpty;
-    final reply = res['reply'] as String? ??
-        (gap ? _pick(['嘴上和心里不太一样哈，我都记下了。', '这个反差挺真实的，记住了。']) : _pick(['记下了。', '嗯，记住了。', '好，收到。']));
+    final reply = (res['reply'] as String?) ??
+        (gap ? _pick<String>(['嘴上和心里不太一样哈，我都记下了。', '这个反差挺真实的，记住了。']) : _pick<String>(['记下了。', '嗯，记住了。', '好，收到。']));
     await _ai(reply, [
       ('再来一题', () => _askDaily()),
       ('先这样', () => _ai(_pick(['好，有事随时来找我说。', '行，想吐槽了随时来。']))),

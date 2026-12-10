@@ -1,7 +1,7 @@
 // 「印记」页：查看采集到的全部元信息（标签、口头禅、事件、人物、语音语气），以及导出。
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'db.dart';
@@ -20,9 +20,9 @@ class ImprintPageState extends State<ImprintPage> {
   Engine get engine => widget.engine;
   Store get store => engine.store;
 
-  Row? _stats;
+  Json? _stats;
   Map<String, Map<String, int>> _counts = {};
-  List<Row> _people = [], _episodes = [], _entries = [];
+  List<Json> _people = [], _episodes = [], _entries = [];
   Map<String, Map> _tags = {};
   String? _mode;
   bool _exporting = false, _more = true;
@@ -236,9 +236,9 @@ class ImprintPageState extends State<ImprintPage> {
     ]);
   }
 
-  Widget _audioRow(Row a) {
+  Widget _audioRow(Json a) {
     final id = a['id'] as String;
-    final best = Store.bestLabel((a['labels'] as List).cast<Row>());
+    final best = Store.bestLabel((a['labels'] as List).cast<Json>());
     final playing = Playback.instance.playing.value == id;
     return Padding(
       padding: const EdgeInsets.only(top: 7),
@@ -282,7 +282,7 @@ class ImprintPageState extends State<ImprintPage> {
     );
   }
 
-  Widget _entryCard(Row e) {
+  Widget _entryCard(Json e) {
     final tags = _tags[e['id']];
     final t = DateTime.parse(e['created_at'] as String).toLocal();
     List<String> list(String k) => (tags?[k] as List? ?? const []).map((x) => '$x').toList();
@@ -304,7 +304,7 @@ class ImprintPageState extends State<ImprintPage> {
           Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text('心里：${e['thought_text']}', style: const TextStyle(fontSize: 15, height: 1.5, color: kThoughtInk))),
-        for (final a in (e['audios'] as List).cast<Row>()) ...[
+        for (final a in (e['audios'] as List).cast<Json>()) ...[
           _audioRow(a),
           if (a['transcript'] != null && a['transcript'] != e['said_text'])
             Padding(padding: const EdgeInsets.only(top: 4), child: Text('转写：${a['transcript']}', style: const TextStyle(fontSize: 13, color: kSub))),
@@ -324,7 +324,7 @@ class ImprintPageState extends State<ImprintPage> {
   }
 
   /// 一条记录的全部元信息，原样展示。
-  Future<void> _detail(Row e) async {
+  Future<void> _detail(Json e) async {
     final tags = await store.tagsFor(e['id'] as String);
     final episode = e['session_id'] == null ? null : await store.getEpisode(e['session_id'] as String);
     if (!mounted) return;
@@ -351,8 +351,8 @@ class ImprintPageState extends State<ImprintPage> {
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Center(child: Text('全部元信息', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600))),
-            block('原始记录', {...e}..remove('audios')),
-            for (final a in (e['audios'] as List).cast<Row>()) block('音频和语气标注', a),
+            block('原始记录', <String, dynamic>{...e}..remove('audios')),
+            for (final a in (e['audios'] as List).cast<Json>()) block('音频和语气标注', a),
             block('AI 分类标签${tags == null ? '' : '（${tags['model']}）'}', tags?['data']),
             block('所属事件${episode == null ? '' : '（${episode['model']}）'}', episode?['data']),
             const SizedBox(height: 18),

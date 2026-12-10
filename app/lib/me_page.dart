@@ -1,5 +1,5 @@
 // 「我的」页：AI 配置、隐私开关、数据管理。
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'db.dart';
 import 'engine.dart';

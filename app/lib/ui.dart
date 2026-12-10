@@ -2,7 +2,7 @@
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 const kBg = Color(0xFFEDEDED);
 const kBar = Color(0xFFF7F7F7);

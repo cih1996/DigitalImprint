@@ -28,11 +28,11 @@ class Engine {
   Engine(this.store, this.cfg);
   final Store store;
   final Settings cfg;
-  List<Row> questions = [];
+  List<Json> questions = [];
 
   Future<void> init() async {
     final raw = jsonDecode(await rootBundle.loadString('assets/questions.json')) as List;
-    questions = raw.map((e) => Row.from(e as Map)).toList();
+    questions = raw.map((e) => Json.from(e as Map)).toList();
   }
 
   // ---------- 语音转文字 ----------
@@ -65,7 +65,7 @@ class Engine {
 
   /// 树洞里说一句。记录一定先落盘；模型不可用时如实返回原因，不编造回复。
   /// 返回：session_id、entry_id、text（文字或转写）、reply、reason、asr_error、ai_label、crisis。
-  Future<Row> treehole({String? sessionId, String? text, String? audioId, bool thought = false}) async {
+  Future<Json> treehole({String? sessionId, String? text, String? audioId, bool thought = false}) async {
     final out = <String, dynamic>{'reply': null};
     final typed = text != null && text.trim().isNotEmpty;
     String? content = typed ? text.trim() : null;
@@ -83,7 +83,7 @@ class Engine {
       saidText: thought ? null : content,
       thoughtText: thought ? content : null,
       inputType: audioId == null ? 'text' : (typed ? 'text_with_voice' : 'voice'),
-      audioIds: [if (audioId != null) audioId],
+      audioIds: [?audioId],
     );
     if (audioId != null) await store.attachAudio(audioId, eid);
     await store.setJob(eid, 'pending');
@@ -121,7 +121,7 @@ class Engine {
   // ---------- 每日一问 ----------
 
   /// 选下一题：没答过的题里先出答得最少的方面；全答过了就重问最久没答的。
-  Future<Row?> nextQuestion() async {
+  Future<Json?> nextQuestion() async {
     if (questions.isEmpty) return null;
     final last = <String, String>{};
     final dimN = <String, int>{};
@@ -144,7 +144,7 @@ class Engine {
 
   /// 存一条回答（或跳过）。questionId 为空时是自由配音 / 多种语气，用 mode 指明。
   /// 配了模型时顺带分析并返回模型的一句回应（reply），否则 reply 为 null。
-  Future<Row> answer({
+  Future<Json> answer({
     String? questionId,
     String? mode,
     String? promptText,
@@ -300,7 +300,7 @@ class Engine {
       enc.addArchiveFile(ArchiveFile(name, bytes.length, bytes));
     }
 
-    Future<void> addTable(String name, List<Row> rows) async {
+    Future<void> addTable(String name, List<Json> rows) async {
       addText(name, rows.map((r) => '${jsonEncode(r)}\n').join());
       counts[name] = rows.length;
     }
