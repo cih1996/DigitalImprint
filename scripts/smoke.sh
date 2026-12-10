@@ -66,7 +66,8 @@ kill $SERVER; wait $SERVER 2>/dev/null || true
 
 echo "== 第二阶段：接模拟的模型和语音转文字，数据沿用 =="
 node scripts/mock_llm.js $MOCK & PIDS+=($!)
-sleep 0.4
+# 等假模型服务真的起来再继续，否则后面的补跑会全部失败
+for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$MOCK/" 2>/dev/null && break; sleep 0.1; done
 start env DEEPSEEK_API_KEY=test-key DEEPSEEK_BASE_URL="http://127.0.0.1:$MOCK" ASR_BASE_URL="http://127.0.0.1:$MOCK" ASR_API_KEY=test-key ASR_MODEL=mock-asr
 check "重启后数据还在" "$(curl -s "$B/profile" | jq_ "d['entries']")" 5
 R=$(post /reprocess '{}')
