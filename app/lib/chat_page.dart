@@ -118,7 +118,7 @@ class ChatPageState extends State<ChatPage> {
       await _typingFor(700);
       await _ai('我想慢慢认识你：你平时怎么说话、遇到事心里怎么想、不同心情下声音是什么样。时间久了，我就能记住一个很真实的你。');
       await _typingFor(700);
-      await _ai('你可以随时来跟我吐槽今天的事，也可以让我问你问题。点右下角的「+」还有更多玩法。所有内容都只存在你这台手机里。', _openers());
+      await _ai('你可以随时来跟我吐槽今天的事，也可以让我问你问题。点右下角的「+」还有更多：记下你不同状态下的动作习惯、给一句话配音等。所有内容都只存在你这台手机里。', _openers());
     } else if (await store.kvGet('auto_day') != today) {
       await store.kvSet('auto_day', today);
       await _typingFor(600);
@@ -310,6 +310,67 @@ class ChatPageState extends State<ChatPage> {
     ]);
   }
 
+  // ---------- 记行为：不同状态下身体会做什么 ----------
+
+  static const _states = ['紧张', '生气', '开心', '思考', '尴尬', '累了', '无聊', '难过', '放松', '专注'];
+
+  Future<void> _startBehavior() async {
+    setState(() {
+      _panel = false;
+      _voiceMode = false;
+    });
+    await _setFlow({'type': 'behavior', 'stage': 'state'});
+    await _ai('记一下现实里的你。选一个状态，或者直接打字告诉我是什么状态：', [
+      for (final s in _states) (s, () => _behaviorState(s)),
+      ('别人眼里的我', () => _behaviorState('别人眼里的我')),
+    ]);
+  }
+
+  Future<void> _behaviorState(String state) async {
+    final q = state == '别人眼里的我'
+        ? '别人说过你有什么标志性的动作、表情或者习惯吗？包括你自己没注意到、被人指出来的。'
+        : _pick([
+            '你$state的时候，身体会做什么？手、脚、表情、姿势，还有会去干什么，想到什么说什么。',
+            '$state的时候你一般是什么样子？有什么小动作、什么表情、会做什么事？',
+          ]);
+    await _setFlow({'type': 'behavior', 'stage': 'desc', 'state': state, 'q': q});
+    await _typingFor(400);
+    await _ai(q);
+  }
+
+  Future<void> _behaviorInput({String? text, String? audioId}) async {
+    final f = _flow!;
+    if (f['stage'] == 'state') {
+      if (text == null) return _ai('先告诉我是什么状态，打字或者点上面的选项。');
+      return _behaviorState(text);
+    }
+    await _setFlow(null);
+    setState(() => _typing = true);
+    Json res;
+    try {
+      res = await engine.answer(
+        mode: 'behavior',
+        promptText: f['q'] as String,
+        said: text,
+        clips: [if (audioId != null) Clip(audioId)],
+        meta: {
+          'state': [f['state']]
+        },
+      );
+    } catch (e) {
+      setState(() => _typing = false);
+      await _sys('没存上：$e');
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _typing = false);
+    if (audioId != null) await _loadLabels(audioId);
+    await _ai((res['reply'] as String?) ?? _pick<String>(['记下了。', '嗯，这个很有画面，记住了。', '好，收到。']), [
+      ('再说一个状态', _startBehavior),
+      ('先这样', () => _ai(_pick(['好。在「印记」的「行为」里能看到。', '行，想起来了随时补。']))),
+    ]);
+  }
+
   // ---------- 配音 ----------
 
   Future<void> _startDubbing() async {
@@ -415,6 +476,8 @@ class ChatPageState extends State<ChatPage> {
     switch (_flow?['type']) {
       case 'daily':
         return _dailyInput(text: text);
+      case 'behavior':
+        return _behaviorInput(text: text);
       case 'dubbing':
         return _dubbingInput(text: text);
       case 'variant':
@@ -437,6 +500,8 @@ class ChatPageState extends State<ChatPage> {
     switch (type) {
       case 'daily':
         return _dailyInput(audioId: id);
+      case 'behavior':
+        return _behaviorInput(audioId: id);
       case 'dubbing':
         return _dubbingInput(audioId: id);
       case 'variant':
@@ -798,6 +863,8 @@ class ChatPageState extends State<ChatPage> {
     switch (f['type']) {
       case 'daily':
         return f['stage'] == 'thought' ? '正在说：心里真实的想法' : '正在回答今日一问';
+      case 'behavior':
+        return f['stage'] == 'state' ? '记行为：先选一个状态' : '记行为：${f['state']}时身体会做什么';
       case 'dubbing':
         return f['stage'] == 'text' ? '配音：先发要念的文字' : '配音：按住说话，用当时的口气念一遍';
       default:
@@ -938,6 +1005,7 @@ class ChatPageState extends State<ChatPage> {
           if (_thought) await _ai('说吧，这里说的我都当作你没说出口的话。说完点上面的「退出」。');
         }
       ),
+      ('记行为', Icons.accessibility_new, const Color(0xFFD64F8C), _startBehavior),
       ('配音', Icons.mic_none, const Color(0xFFE6873A), _startDubbing),
       ('多种语气', Icons.graphic_eq, const Color(0xFF3A8EE6), _startVariant),
       (

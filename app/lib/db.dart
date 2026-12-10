@@ -43,7 +43,7 @@ const _ddl = [
     id TEXT PRIMARY KEY, created_at TEXT NOT NULL, mode TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user',
     session_id TEXT, question_id TEXT, prompt_text TEXT, said_text TEXT, thought_text TEXT,
     input_type TEXT NOT NULL DEFAULT 'text', audio_ids TEXT NOT NULL DEFAULT '[]',
-    skipped INTEGER NOT NULL DEFAULT 0, model TEXT, app_version TEXT)''',
+    skipped INTEGER NOT NULL DEFAULT 0, model TEXT, app_version TEXT, meta TEXT)''',
   'CREATE INDEX idx_entries_session ON entries(session_id)',
   '''CREATE TABLE audio(
     id TEXT PRIMARY KEY, created_at TEXT NOT NULL, entry_id TEXT, path TEXT NOT NULL, mime TEXT, bytes INTEGER,
@@ -65,7 +65,14 @@ const _ddl = [
     id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, who TEXT NOT NULL, kind TEXT NOT NULL,
     text TEXT, audio_id TEXT, meta TEXT)''',
   'CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT)',
+  _behaviorsDdl,
 ];
+
+// 行为印记：某种状态下的动作、表情、姿态、习惯。由模型从原话里提取，可重算。
+// source_id 是来源记录的编号（树洞里是整段对话的编号）。
+const _behaviorsDdl = '''CREATE TABLE behaviors(
+    id TEXT PRIMARY KEY, source_id TEXT NOT NULL, created_at TEXT NOT NULL, state TEXT, action TEXT NOT NULL,
+    category TEXT, body_part TEXT, situation TEXT, model TEXT)''';
 
 const _jsonCols = {'audio_ids', 'label', 'data', 'meta'};
 
@@ -90,10 +97,16 @@ class Store {
     root = await getApplicationDocumentsDirectory();
     db = await openDatabase(
       p.join(root.path, 'imprint.db'),
-      version: 1,
+      version: 2,
       onCreate: (d, v) async {
         for (final s in _ddl) {
           await d.execute(s);
+        }
+      },
+      onUpgrade: (d, from, to) async {
+        if (from < 2) {
+          await d.execute('ALTER TABLE entries ADD COLUMN meta TEXT');
+          await d.execute(_behaviorsDdl);
         }
       },
     );
@@ -137,6 +150,7 @@ class Store {
     List<String> audioIds = const [],
     bool skipped = false,
     String? model,
+    Map? meta,
   }) async {
     final id = newId();
     await db.insert('entries', {
@@ -154,6 +168,7 @@ class Store {
       'skipped': skipped ? 1 : 0,
       'model': model,
       'app_version': appVersion,
+      'meta': meta == null ? null : jsonEncode(meta),
     });
     return id;
   }
@@ -277,6 +292,7 @@ class Store {
     await db.delete('entries', where: 'id=?', whereArgs: [id]);
     await db.delete('tags', where: 'entry_id=?', whereArgs: [id]);
     await db.delete('jobs', where: 'entry_id=?', whereArgs: [id]);
+    await db.delete('behaviors', where: 'source_id=?', whereArgs: [id]);
     await db.delete('question_log', where: 'entry_id=?', whereArgs: [id]);
     await db.rawDelete("DELETE FROM chat WHERE json_extract(meta,'\$.entry_id')=?", [id]);
   }
@@ -336,6 +352,35 @@ class Store {
   }
 
   Future<List<Json>> people() => _q('SELECT * FROM people ORDER BY mentions DESC');
+
+  /// 用新的提取结果替换某个来源下的行为条目。list 是 [{state, action, category, body_part, trigger}]。
+  Future<void> replaceBehaviors(String sourceId, dynamic list, String model, {String? defaultState}) async {
+    if (list is! List) return;
+    await db.delete('behaviors', where: 'source_id=?', whereArgs: [sourceId]);
+    for (final b in list) {
+      if (b is! Map) continue;
+      final action = (b['action'] ?? '').toString().trim();
+      if (action.isEmpty) continue;
+      String? str(String k) {
+        final v = b[k]?.toString().trim();
+        return v == null || v.isEmpty || v == 'null' ? null : v;
+      }
+
+      await db.insert('behaviors', {
+        'id': newId(),
+        'source_id': sourceId,
+        'created_at': nowIso(),
+        'state': str('state') ?? defaultState,
+        'action': action,
+        'category': str('category'),
+        'body_part': str('body_part'),
+        'situation': str('trigger'),
+        'model': model,
+      });
+    }
+  }
+
+  Future<List<Json>> behaviors() => _q('SELECT * FROM behaviors ORDER BY id DESC');
 
   Future<void> setJob(String entryId, String status, [String? error]) => db.insert(
       'jobs', {'entry_id': entryId, 'status': status, 'error': error, 'updated_at': nowIso()},
@@ -414,7 +459,7 @@ class Store {
 
   Future<void> wipeAll() async {
     for (final t in [
-      'entries', 'audio', 'voice_labels', 'consents', 'question_log', 'episodes', 'tags', 'people', 'jobs', 'chat'
+      'entries', 'audio', 'voice_labels', 'consents', 'question_log', 'episodes', 'tags', 'people', 'jobs', 'chat', 'behaviors'
     ]) {
       await db.delete(t);
     }

@@ -12,9 +12,9 @@ import 'llm.dart';
 
 const dims = {
   'A': '表达习惯', 'B': '对不同的人', 'C': '嘴上和心里', 'D': '做决定',
-  'E': '情绪', 'F': '价值和取舍', 'G': '经历和故事', 'H': '状态和声音',
+  'E': '情绪', 'F': '价值和取舍', 'G': '经历和故事', 'H': '状态和声音', 'I': '行为和肢体',
 };
-const modeNames = {'treehole': '树洞', 'daily': '每日一问', 'dubbing': '配音', 'variant': '多种语气'};
+const modeNames = {'treehole': '树洞', 'daily': '每日一问', 'behavior': '行为', 'dubbing': '配音', 'variant': '多种语气'};
 
 class Clip {
   Clip(this.audioId, [this.label]);
@@ -103,6 +103,7 @@ class Engine {
       ep['crisis'] = v['crisis'] == true;
       await store.upsertEpisode(sid, ep, cfg.llmModel);
       await store.touchPeople(ep['people']);
+      await store.replaceBehaviors(sid, v['behaviors'], cfg.llmModel);
       if (audioId != null && v['label'] is Map) {
         await store.addLabel(audioId, 'ai', false, v['label'] as Map, model: cfg.llmModel);
         out['ai_label'] = v['label'];
@@ -152,6 +153,7 @@ class Engine {
     String? thought,
     List<Clip> clips = const [],
     bool skipped = false,
+    Map? meta,
   }) async {
     final q = questionId == null ? null : questions.firstWhere((x) => x['id'] == questionId);
     final m = mode ?? (q?['kind'] == '配音' ? 'dubbing' : q?['kind'] == '多版本' ? 'variant' : 'daily');
@@ -166,6 +168,7 @@ class Engine {
       inputType: ids.isEmpty ? 'text' : (hasText ? 'text_with_voice' : 'voice'),
       audioIds: ids,
       skipped: skipped,
+      meta: meta,
     );
     for (final c in clips) {
       await store.attachAudio(c.audioId, eid, group: clips.length > 1 ? eid : null);
@@ -230,10 +233,13 @@ class Engine {
       ep['followups'] = (prev?['data'] is Map ? (prev!['data'] as Map)['followups'] : null) ?? 0;
       await store.upsertEpisode(sid, ep, cfg.llmModel);
       await store.touchPeople(ep['people']);
+      await store.replaceBehaviors(sid, v['behaviors'] ?? ep['behaviors'], cfg.llmModel);
     } else {
       final said = e['said_text'] as String? ?? (transcripts.isEmpty ? null : transcripts.join('\n'));
       if (said == null && e['thought_text'] == null) return null; // 只有音频且没有转写
-      final content = '题目：${e['prompt_text'] ?? ''}\n说出口的话：${said ?? '（未填）'}\n心里想的：${e['thought_text'] ?? '（未填）'}';
+      final state = e['meta'] is Map ? ((e['meta'] as Map)['state'] as List?)?.join('、') : null;
+      final content = '题目：${e['prompt_text'] ?? ''}\n${state == null ? '' : '状态：$state\n'}'
+          '${mode == 'behavior' ? '用户的描述' : '说出口的话'}：${said ?? '（未填）'}\n心里想的：${e['thought_text'] ?? '（未填）'}';
       final v = await chatJson(cfg, classifyPrompt(), [
         {'role': 'user', 'content': content}
       ]);
@@ -241,6 +247,7 @@ class Engine {
       if (r.isNotEmpty) reply = r;
       await store.upsertTags(entryId, v, cfg.llmModel);
       await store.touchPeople(v['people']);
+      await store.replaceBehaviors(entryId, v['behaviors'], cfg.llmModel, defaultState: state);
       // 多种语气的每段语气不同，文字分不出来，不做 AI 预填
       if (mode != 'variant' && v['label'] is Map) {
         for (final aid in audioIds) {
@@ -312,6 +319,7 @@ class Engine {
     await addTable('episodes.jsonl', await store.dump('episodes', 'session_id'));
     await addTable('tags.jsonl', await store.dump('tags', 'entry_id'));
     await addTable('people.jsonl', await store.dump('people', 'name'));
+    await addTable('behaviors.jsonl', await store.dump('behaviors', 'id'));
     await addTable('consents.jsonl', await store.dump('consents', 'id'));
     await addTable('question_log.jsonl', await store.dump('question_log', 'id'));
     await addTable('questions.jsonl', questions);
@@ -346,7 +354,7 @@ const _exportReadme = '''# 数字印记导出包
 
 - entries.jsonl      原始记录。role=user 是本人说的，role=assistant 是 AI 的回复。
                      said_text 是说出口的话，thought_text 是心里想的，prompt_text 是当时的题目。
-                     mode: treehole 树洞 / daily 每日一问 / dubbing 文字配音 / variant 同句多种语气。
+                     mode: treehole 树洞 / daily 每日一问 / behavior 行为描述 / dubbing 文字配音 / variant 同句多种语气。
 - audio.jsonl        音频元数据，path 指向本包内的音频原件，transcript 是转写。
 - voice_labels.jsonl 语音标注。source=ai 是模型预填，source=user 是本人确认或填写。
                      label 内含 mood 心情、intensity 强度、addressee 对象、context 场合、
@@ -354,6 +362,8 @@ const _exportReadme = '''# 数字印记导出包
 - episodes.jsonl     从树洞对话里提取的一件事：发生了什么、说了什么、心情、心里想法。模型生成，可重算。
 - tags.jsonl         每条记录的分类标签（维度、情绪、主题、口头禅、嘴上和心里的差别）。模型生成，可重算。
 - people.jsonl       提到过的人。
+- behaviors.jsonl    行为印记：某种状态（state）下的动作（action），含类别、身体部位、触发情境。模型生成，可重算。
+                     用户亲口描述的原话在 entries.jsonl 里 mode=behavior 的记录中，meta.state 是他选的状态。
 - consents.jsonl     同意开关的变更历史。
 - question_log.jsonl 答题和跳过记录。
 - questions.jsonl    题库。

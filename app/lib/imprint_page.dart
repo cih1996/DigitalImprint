@@ -22,7 +22,7 @@ class ImprintPageState extends State<ImprintPage> {
 
   Json? _stats;
   Map<String, Map<String, int>> _counts = {};
-  List<Json> _people = [], _episodes = [], _entries = [];
+  List<Json> _people = [], _episodes = [], _entries = [], _behaviors = [], _behaviorEntries = [];
   Map<String, Map> _tags = {};
   String? _mode;
   bool _exporting = false, _more = true;
@@ -51,6 +51,8 @@ class ImprintPageState extends State<ImprintPage> {
     final episodes = await store.episodes();
     final tags = {for (final t in await store.allTags()) if (t['data'] is Map) t['entry_id'] as String: t['data'] as Map};
     final entries = await store.entries(mode: _mode, limit: 50);
+    final behaviors = await store.behaviors();
+    final behaviorEntries = await store.entries(mode: 'behavior', limit: 300);
     if (!mounted) return;
     setState(() {
       _stats = stats;
@@ -59,6 +61,8 @@ class ImprintPageState extends State<ImprintPage> {
       _episodes = episodes;
       _tags = tags;
       _entries = entries;
+      _behaviors = behaviors;
+      _behaviorEntries = behaviorEntries;
       _more = entries.length == 50;
     });
   }
@@ -90,7 +94,7 @@ class ImprintPageState extends State<ImprintPage> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 4,
+      length: 5,
       child: Scaffold(
         backgroundColor: kBg,
         appBar: AppBar(
@@ -110,12 +114,18 @@ class ImprintPageState extends State<ImprintPage> {
             indicatorColor: kGreenDk,
             indicatorSize: TabBarIndicatorSize.label,
             dividerColor: Color(0xFFE0E0E0),
-            tabs: [Tab(text: '概览', height: 38), Tab(text: '记录', height: 38), Tab(text: '事件', height: 38), Tab(text: '语音', height: 38)],
+            tabs: [
+              Tab(text: '概览', height: 38),
+              Tab(text: '记录', height: 38),
+              Tab(text: '行为', height: 38),
+              Tab(text: '事件', height: 38),
+              Tab(text: '语音', height: 38),
+            ],
           ),
         ),
         body: _stats == null
             ? const Center(child: CircularProgressIndicator())
-            : TabBarView(children: [_overview(), _records(), _episodesView(), _voice()]),
+            : TabBarView(children: [_overview(), _records(), _behaviorView(), _episodesView(), _voice()]),
       ),
     );
   }
@@ -193,6 +203,11 @@ class ImprintPageState extends State<ImprintPage> {
           if (gaps.isEmpty) _empty('还没有。回答情境题时说出心里话，AI 会记下两者的差别。'),
           for (final g in gaps.reversed.take(12))
             Padding(padding: const EdgeInsets.only(bottom: 6), child: Text('· $g', style: const TextStyle(fontSize: 14.5, height: 1.5))),
+        ]),
+        _card('行为和肢体', [
+          _behaviors.isEmpty && _behaviorEntries.isEmpty
+              ? _empty('还没有。在对话里点「+」→「记行为」。')
+              : _empty('记了 ${_behaviorEntries.length} 次描述，拆出 ${_behaviors.length} 个动作。详见「行为」分页。'),
         ]),
         _card('常提到的人', [
           if (_people.isEmpty) _empty('还没有。'),
@@ -296,6 +311,12 @@ class ImprintPageState extends State<ImprintPage> {
           if (e['skipped'] == 1) const Text('跳过', style: TextStyle(fontSize: 12, color: kSub)),
           const Icon(Icons.chevron_right, size: 18, color: Color(0xFFBBBBBB)),
         ]),
+        if (e['meta'] is Map && (e['meta'] as Map)['state'] is List)
+          Padding(
+              padding: const EdgeInsets.only(top: 7),
+              child: Wrap(spacing: 5, children: [
+                for (final s in (e['meta'] as Map)['state'] as List) Tag('状态：$s', color: const Color(0xFFB03A73), bg: const Color(0xFFFBE9F2))
+              ])),
         if (e['prompt_text'] != null)
           Padding(padding: const EdgeInsets.only(top: 7), child: Text('问：${e['prompt_text']}', style: const TextStyle(fontSize: 13, color: kSub, height: 1.45))),
         if (e['said_text'] != null)
@@ -384,6 +405,73 @@ class ImprintPageState extends State<ImprintPage> {
         ),
       ),
     );
+  }
+
+  // ---------- 行为 ----------
+
+  /// 行为印记：按状态分组。每组里先是 AI 从原话里拆出的动作，再是本人的原话。
+  Widget _behaviorView() {
+    if (_behaviors.isEmpty && _behaviorEntries.isEmpty) {
+      return Center(
+          child: Padding(
+              padding: const EdgeInsets.all(30),
+              child: _empty('还没有。这里记的是现实里的你：紧张时手在做什么、思考时的小动作、生气时的表情、平时怎么坐怎么走。\n\n在对话里点「+」→「记行为」开始；吐槽时提到的动作也会被记进来。')));
+    }
+    final states = <String>[];
+    void see(String? s) {
+      final k = s ?? '未说明状态';
+      if (!states.contains(k)) states.add(k);
+    }
+
+    final raw = <String, List<Json>>{};
+    for (final e in _behaviorEntries) {
+      final ss = e['meta'] is Map ? ((e['meta'] as Map)['state'] as List? ?? const []) : const [];
+      for (final s in ss.isEmpty ? [null] : ss) {
+        see(s?.toString());
+        raw.putIfAbsent(s?.toString() ?? '未说明状态', () => []).add(e);
+      }
+    }
+    final acts = <String, Map<String, int>>{};
+    final cats = <String, Map<String, int>>{};
+    for (final b in _behaviors) {
+      final st = b['state'] as String?;
+      see(st);
+      final a = b['action'] as String;
+      final m = acts.putIfAbsent(st ?? '未说明状态', () => {});
+      m[a] = (m[a] ?? 0) + 1;
+      final c = cats.putIfAbsent((b['category'] as String?) ?? '其他', () => {});
+      c[a] = (c[a] ?? 0) + 1;
+    }
+    return ListView(padding: const EdgeInsets.only(bottom: 20), children: [
+      for (final st in states)
+        _card(st, [
+          if (acts[st] != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Wrap(spacing: 6, runSpacing: 6, children: [
+                for (final a in acts[st]!.entries) Tag(a.value > 1 ? '${a.key} ×${a.value}' : a.key, color: const Color(0xFFB03A73), bg: const Color(0xFFFBE9F2))
+              ]),
+            ),
+          for (final e in raw[st] ?? const <Json>[])
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text('“${e['said_text'] ?? ((e['audios'] as List).isNotEmpty ? '（语音，见记录）' : '')}”',
+                  style: const TextStyle(fontSize: 14.5, height: 1.5, color: kInk)),
+            ),
+        ]),
+      if (cats.isNotEmpty)
+        _card('按类别看', [
+          for (final c in cats.entries)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                SizedBox(width: 66, child: Text(c.key, style: const TextStyle(fontSize: 13, color: kSub))),
+                Expanded(child: Wrap(spacing: 5, runSpacing: 5, children: [for (final a in c.value.keys) Tag.gray(a)])),
+              ]),
+            ),
+        ]),
+      if (_behaviors.isEmpty) _card(null, [_empty('上面是你的原话。配置 AI 后，会自动把里面的动作一条条拆出来，按表情、手势、姿态、小动作等归类。')]),
+    ]);
   }
 
   // ---------- 事件 ----------

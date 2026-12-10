@@ -347,7 +347,7 @@ function drawHint() {
 }
 
 // ---- 今日一问 ----
-const DIMS = { A: '表达习惯', B: '对不同的人', C: '嘴上和心里', D: '做决定', E: '情绪', F: '价值和取舍', G: '经历和故事', H: '状态和声音' };
+const DIMS = { A: '表达习惯', B: '对不同的人', C: '嘴上和心里', D: '做决定', E: '情绪', F: '价值和取舍', G: '经历和故事', H: '状态和声音', I: '行为和肢体' };
 function questionCard(q) {
   return h('div', { class: 'card' },
     h('div', {}, h('span', { class: 'ctag' }, DIMS[q.dimension] || '问题'), q.voice ? h('span', { class: 'ctag gray' }, '适合用语音答') : null, q.retest ? h('span', { class: 'ctag gray' }, '隔了一段时间再问') : null),

@@ -1,5 +1,7 @@
 // 在模拟器或真机上把主要流程走一遍：答题（含追问心里话）、树洞、印记页、导出、我的。
 // 运行前请先卸载应用，保证是空数据：flutter test integration_test -d <设备>
+import 'dart:convert';
+
 import 'package:archive/archive.dart';
 import 'package:digital_imprint/db.dart';
 import 'package:digital_imprint/engine.dart';
@@ -51,7 +53,7 @@ void main() {
     // 加号面板
     await t.tap(find.byIcon(Icons.add_circle_outline));
     await wait(0.6);
-    for (final name in ['今日一问', '说心里话', '配音', '多种语气', '新话题']) {
+    for (final name in ['今日一问', '说心里话', '记行为', '配音', '多种语气', '新话题']) {
       expect(find.text(name), findsOneWidget);
     }
     await t.tap(find.text('说心里话'));
@@ -59,11 +61,24 @@ void main() {
     await say('我其实想辞职');
     expect(find.text('心里话'), findsNWidgets(2));
 
+    // 记行为：选状态，再描述动作
+    await t.tap(find.text('退出'));
+    await wait(0.5);
+    await t.tap(find.byIcon(Icons.add_circle_outline));
+    await wait(0.6);
+    await t.tap(find.text('记行为'));
+    await wait(1.5);
+    await t.tap(find.text('紧张'));
+    await wait(2);
+    expect(find.text('记行为：紧张时身体会做什么'), findsOneWidget);
+    await say('我会抖腿，手一直转笔');
+    expect(find.text('再说一个状态'), findsOneWidget);
+
     // 印记页
     await t.tap(find.text('印记').last);
     await wait(1.5);
     expect(find.text('口头禅和习惯用语'), findsOneWidget);
-    expect(find.text('1/80'), findsOneWidget);
+    expect(find.text('1/92'), findsOneWidget);
     await t.tap(find.text('记录'));
     await wait(1.5);
     expect(find.text('哈哈哈哈 绝了'), findsOneWidget);
@@ -71,13 +86,18 @@ void main() {
     expect(find.text('心里：我其实想辞职'), findsOneWidget);
     expect(find.text('今天被领导说了一顿'), findsOneWidget);
 
+    await t.tap(find.text('行为').last);
+    await wait(1.5);
+    expect(find.text('“我会抖腿，手一直转笔”'), findsOneWidget);
+    expect(find.text('紧张'), findsWidgets);
+
     // 我的页
     await t.tap(find.text('我的').last);
     await wait(1);
     expect(find.text('AI 对话和分类'), findsOneWidget);
     await t.drag(find.text('AI 对话和分类'), const Offset(0, -700)); // 数据一节在屏幕下方
     await wait(1);
-    expect(find.text('3 条记录还没分析'), findsOneWidget);
+    expect(find.text('4 条记录还没分析'), findsOneWidget);
 
     // 导出包
     final store = Store();
@@ -86,8 +106,9 @@ void main() {
     await engine.init();
     final zip = ZipDecoder().decodeBytes((await engine.export()).readAsBytesSync());
     final names = zip.files.map((f) => f.name).toSet();
-    expect(names.containsAll(['entries.jsonl', 'voice_labels.jsonl', 'tags.jsonl', 'manifest.json', 'README.md']), true);
-    final entries = String.fromCharCodes(zip.findFile('entries.jsonl')!.content as List<int>).trim().split('\n');
-    expect(entries.length, 3);
+    expect(names.containsAll(['entries.jsonl', 'voice_labels.jsonl', 'tags.jsonl', 'behaviors.jsonl', 'manifest.json', 'README.md']), true);
+    final entries = utf8.decode(zip.findFile('entries.jsonl')!.content as List<int>).trim().split('\n');
+    expect(entries.length, 4);
+    expect(entries.last.contains('"state":["紧张"]'), true);
   });
 }

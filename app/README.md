@@ -7,15 +7,15 @@ Flutter 写的本机版。没有服务器，记录和录音都存在手机里。
 | 文件 | 内容 |
 |---|---|
 | `lib/main.dart` | 入口和底部三个页签：对话、印记、我的 |
-| `lib/chat_page.dart` | 对话页：微信式聊天、按住说话、加号面板（今日一问、说心里话、配音、多种语气、新话题） |
-| `lib/imprint_page.dart` | 印记页：概览（口头禅、情绪、主题、反差、人物）、记录、事件、语音覆盖；导出 |
+| `lib/chat_page.dart` | 对话页：微信式聊天、按住说话、加号面板（今日一问、说心里话、记行为、配音、多种语气、新话题） |
+| `lib/imprint_page.dart` | 印记页：概览（口头禅、情绪、主题、反差、人物）、记录、行为（按状态看动作印记）、事件、语音覆盖；导出 |
 | `lib/me_page.dart` | 我的页：AI 配置、语音转文字配置、隐私开关、补跑分析、清空数据 |
 | `lib/engine.dart` | 业务逻辑：树洞、出题、答题、后台分析、导出 |
 | `lib/llm.dart` | 模型接入和提示词；设置（密钥存在系统钥匙串） |
 | `lib/db.dart` | 本机 SQLite 存储和音频文件管理 |
 | `lib/ui.dart` | 共用界面零件：语气标注弹层、播放器 |
 | `assets/questions.json` | 题库，由 `scripts/gen_questions.py` 从 `docs/题库-v0.md` 生成 |
-| `integration_test/app_test.dart` | 流程测试：答题、树洞、印记页、我的页、导出包 |
+| `integration_test/app_test.dart` | 流程测试：答题、树洞、记行为、印记页、我的页、导出包 |
 
 ## 数据放在哪
 

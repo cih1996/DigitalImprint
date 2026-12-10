@@ -33,7 +33,7 @@ if DI_DATA="$TMP/x" DI_BIND="0.0.0.0:$PORT" "$BIN" >/dev/null 2>&1; then fail "�
 
 echo "== 第一阶段：不配置模型 =="
 start env
-check "题库导入 80 题" "$(curl -s "$B/profile" | jq_ "d['questions_total']")" 80
+check "题库导入 92 题" "$(curl -s "$B/profile" | jq_ "d['questions_total']")" 92
 check "默认关闭语音保存时拒绝上传" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$B/audio" -H 'Content-Type: audio/wav' --data-binary @"$TMP/a.wav")" 403
 post /consents '{"item":"voice_storage","granted":true}' >/dev/null
 R=$(post /treehole/message '{"text":"今天被领导气死了"}')
