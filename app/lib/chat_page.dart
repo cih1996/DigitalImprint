@@ -595,12 +595,17 @@ class ChatPageState extends State<ChatPage> {
                 _focus.unfocus();
                 if (_panel) setState(() => _panel = false);
               },
-              child: ListView.builder(
-                controller: _scroll,
-                reverse: true,
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                itemCount: _items.length + 1,
-                itemBuilder: (_, i) => i == 0 ? _footer() : _itemView(_items.length - i),
+              // 倒序列表保证新消息贴着输入框；消息少的时候靠顶部排，和微信一样
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ListView.builder(
+                  controller: _scroll,
+                  reverse: true,
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                  itemCount: _items.length + 1,
+                  itemBuilder: (_, i) => i == 0 ? _footer() : _itemView(_items.length - i),
+                ),
               ),
             ),
           ),
@@ -664,7 +669,7 @@ class ChatPageState extends State<ChatPage> {
       body = _msgRow(me, _bubble(Text(it.text ?? '', style: const TextStyle(fontSize: 16, color: kInk, height: 1.5)), me ? kGreen : Colors.white));
     }
     return Column(children: [
-      if (idx == 0 && _historyDone)
+      if (idx == 0 && _historyDone && _items.length > 30)
         const Padding(padding: EdgeInsets.all(6), child: Text('没有更早的记录了', style: TextStyle(fontSize: 12, color: kSub))),
       if (showTime)
         Padding(
