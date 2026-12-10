@@ -53,6 +53,7 @@ class ChatPageState extends State<ChatPage> {
   bool _historyDone = false, _loadingMore = false, _noLlmNoted = false;
   Map<String, dynamic>? _flow;
   Map<String, bool> _consents = {};
+  Json? _now; // 用户标的此刻：心情、状态、场景
   final _labels = <String, List<Json>>{};
 
   final _input = TextEditingController();
@@ -104,6 +105,7 @@ class ChatPageState extends State<ChatPage> {
 
   Future<void> _start() async {
     _consents = await store.consents();
+    _now = await engine.now();
     final f = await store.kvGet('flow');
     if (f != null) _flow = Map<String, dynamic>.from(jsonDecode(f) as Map);
     await _loadMore();
@@ -195,7 +197,18 @@ class ChatPageState extends State<ChatPage> {
     return DateTime.now().millisecondsSinceEpoch - (m['at'] as int) < 30 * 60 * 1000 ? m['id'] as String : null;
   }
 
+  /// 标一下此刻的心情、状态、在哪。之后三小时内说的话都带着它，记录才知道是在什么情况下说的。
+  Future<void> _editNow() async {
+    _focus.unfocus();
+    final r = await showNowSheet(context, init: _now);
+    if (r == null) return;
+    await engine.setNow(r);
+    _now = await engine.now();
+    _refresh();
+  }
+
   Future<void> _treehole(ChatItem item, {String? text, String? audioId}) async {
+    _now = await engine.now(); // 过期了就不再显示
     setState(() => _typing = true);
     Json res;
     try {
@@ -236,10 +249,27 @@ class ChatPageState extends State<ChatPage> {
 
   Future<void> _askDaily() async {
     setState(() => _panel = false);
-    final q = await engine.nextQuestion();
-    if (q == null) return _ai('题库空了。');
-    await _typingFor(500);
-    final meta = {'dimension': q['dimension'], 'voice': q['voice'], 'retest': q['retest']};
+    // 配了 AI 就让它按你已有的记录现出一道带情境的题；没配或出题失败，用内置题库
+    Json? q;
+    if (engine.cfg.hasLlm) {
+      setState(() => _typing = true);
+      try {
+        q = await engine.aiQuestion();
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() => _typing = false);
+    }
+    if (q == null) {
+      q = await engine.nextQuestion();
+      if (q == null) return _ai('题库空了。');
+      await _typingFor(500);
+    }
+    final meta = {
+      'dimension': q['dimension'],
+      'voice': q['voice'],
+      'retest': q['retest'],
+      if (q['ai'] == true) ...{'ai': true, 'scene': q['scene'], 'mood': q['mood'], 'state': q['state']},
+    };
     final skips = <QuickReply>[('跳过', () => _skipDaily(false)), ('换一题', () => _skipDaily(true))];
     if (q['kind'] == '多版本') {
       await _setFlow({'type': 'variant', 'stage': 'clips', 'q': q, 'text': q['text'], 'clips': []});
@@ -253,11 +283,16 @@ class ChatPageState extends State<ChatPage> {
     await _add('ai', 'question', text: q['text'] as String, meta: meta);
   }
 
+  /// AI 出的题：把情境和问题拼成完整的题面存下来。题库里的题返回 null（引擎自己查）。
+  String? _qPrompt(Map q) => q['ai'] == true ? '${Engine.ctxText(q, sep: '；')}\n${q['text']}' : null;
+
+  Map? _qMeta(Map q) => q['ai'] == true ? {'ai': true, 'scene': q['scene'], 'mood': q['mood'], 'state': q['state']} : null;
+
   Future<void> _skipDaily(bool another) async {
     final q = _flow?['q'] as Map?;
     await _setFlow(null);
     setState(() => _voiceMode = false);
-    if (q != null) await engine.answer(questionId: q['id'] as String, skipped: true);
+    if (q != null) await engine.answer(questionId: q['id'] as String, promptText: _qPrompt(q), skipped: true);
     if (another) return _askDaily();
     await _ai(_pick(['好，这题跳过。', '没事，不想答就不答。']));
   }
@@ -294,6 +329,8 @@ class ChatPageState extends State<ChatPage> {
     try {
       res = await engine.answer(
         questionId: (f['q'] as Map)['id'] as String,
+        promptText: _qPrompt(f['q'] as Map),
+        meta: _qMeta(f['q'] as Map),
         said: (f['said'] as List).join('\n'),
         thought: f['thought'] as String?,
         clips: [for (final a in audios) Clip(a)],
@@ -523,20 +560,55 @@ class ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _twinRole(String role) async {
-    await _setFlow({'type': 'twin', 'stage': 'chat', 'role': role, 'history': [], 'sid': newId()});
-    await _sys('分身对话开始。对面是「你」，你现在是他的$role。这里说的话不会算作你本人的记录');
+    await _setFlow({'type': 'twin', 'stage': 'scene', 'role': role});
+    await _twinAskScene();
+  }
+
+  /// 定情境：没有背景、心情和状态，分身回成什么样都说得通，也就没法判断像不像。
+  Future<void> _twinAskScene() async {
+    final role = _flow!['role'] as String;
+    setState(() => _typing = true);
+    var list = <Json>[];
+    try {
+      list = await engine.twinScenarios(role);
+    } catch (_) {}
+    final now = await engine.now();
+    if (!mounted) return;
+    setState(() => _typing = false);
+    if (_flow?['type'] != 'twin' || _flow?['stage'] != 'scene') return;
+    await _ai('先定一下「你」此刻的情境：在哪、刚发生了什么、什么心情、什么状态。同一句话，累的时候和开心的时候你回的不一样，定了情境才好判断像不像。\n选一个，或者自己打一段。', [
+      for (final s in list) ('${s['scene']}（${Engine.ctxShort({'mood': s['mood'], 'state': s['state']})}）', () => _twinScene(s)),
+      if (now != null) ('就按我此刻的状态：${Engine.ctxShort(now)}', () => _twinScene(now)),
+    ]);
+  }
+
+  Future<void> _twinScene(Map ctx) async {
+    final f = _flow!;
+    await engine.twinEnd(); // 换了情境就是一段新的对话
+    f
+      ..['stage'] = 'chat'
+      ..['ctx'] = {
+        for (final k in const ['scene', 'mood', 'state'])
+          if (ctx[k] != null) k: ctx[k]
+      }
+      ..['history'] = []
+      ..['sid'] = newId();
+    await _setFlow(f);
+    await _sys('分身对话开始。你是他的${f['role']}，对面是「你」。\n「你」此刻：${Engine.ctxText(f['ctx'] as Map)}\n这里说的话不会算作你本人的记录');
   }
 
   Future<void> _twinInput(String text) async {
     final f = _flow!;
     if (f['stage'] == 'role') return _twinRole(text);
+    if (f['stage'] == 'scene') return _twinScene({'scene': text});
     if (f['fix'] != null) return _twinFix(text);
+    final ctx = f['ctx'] as Map?;
     final history = (f['history'] as List).map((m) => Map<String, String>.from(m as Map)).toList()
       ..add({'role': 'user', 'content': text});
     setState(() => _typing = true);
     Json res;
     try {
-      res = await engine.twinReply(f['role'] as String, history, sessionId: f['sid'] as String?);
+      res = await engine.twinReply(f['role'] as String, history, sessionId: f['sid'] as String?, ctx: ctx);
     } catch (e) {
       setState(() => _typing = false);
       await _sys('分身这次没回上来：$e');
@@ -546,10 +618,15 @@ class ChatPageState extends State<ChatPage> {
     setState(() => _typing = false);
     final replies = (res['replies'] as List).cast<String>();
     final evalId = await store.addEval(
-        role: f['role'] as String, incoming: text, reply: replies.join('\n'), inner: res['inner'] as String?, model: engine.cfg.llmModel);
+        role: f['role'] as String,
+        incoming: text,
+        reply: replies.join('\n'),
+        inner: res['inner'] as String?,
+        model: engine.cfg.llmModel,
+        context: ctx);
     for (final (i, r) in replies.indexed) {
       final last = i == replies.length - 1;
-      await _add('ai', 'twin', text: r, meta: last ? {'eval_id': evalId, 'inner': res['inner']} : null);
+      await _add('ai', 'twin', text: r, meta: last ? {'eval_id': evalId, 'inner': res['inner'], 'ctx': Engine.ctxShort(ctx, sceneMax: 40)} : null);
     }
     history.add({'role': 'assistant', 'content': replies.join('\n')});
     // 只带最近的往来，免得越聊越长
@@ -584,7 +661,7 @@ class ChatPageState extends State<ChatPage> {
         mode: 'correction',
         promptText: ev['incoming'] as String,
         said: text,
-        meta: {'addressee': ev['role'], 'twin_reply': ev['reply']},
+        meta: {'addressee': ev['role'], 'twin_reply': ev['reply'], ...?(ev['context'] as Map?)},
       );
       final history = (f['history'] as List);
       if (history.isNotEmpty && (history.last as Map)['role'] == 'assistant') {
@@ -1030,6 +1107,10 @@ class ChatPageState extends State<ChatPage> {
               Padding(
                   padding: const EdgeInsets.only(top: 4, left: 2),
                   child: Text('心里：${it.meta['inner']}', style: const TextStyle(fontSize: 12.5, color: kThoughtInk, height: 1.4))),
+            if ((it.meta['ctx'] ?? '') != '')
+              Padding(
+                  padding: const EdgeInsets.only(top: 3, left: 2),
+                  child: Text('情境：${it.meta['ctx']}', style: const TextStyle(fontSize: 12, color: kSub, height: 1.4))),
             if (it.meta['eval_id'] != null)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
@@ -1085,10 +1166,17 @@ class ChatPageState extends State<ChatPage> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Wrap(spacing: 5, runSpacing: 4, children: [
             Tag(dims[it.meta['dimension']] ?? '问题'),
+            if (it.meta['ai'] == true) const Tag.gray('AI 出的题'),
+            for (final k in const ['mood', 'state'])
+              for (final x in (it.meta[k] is List ? it.meta[k] as List : [if (it.meta[k] != null) it.meta[k]])) Tag.gray('$x'),
             if (it.meta['voice'] == true) const Tag.gray('适合用语音答'),
             if (it.meta['retest'] == true) const Tag.gray('隔了一段时间再问'),
           ]),
           const SizedBox(height: 7),
+          if (it.meta['scene'] != null)
+            Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text('${it.meta['scene']}', style: const TextStyle(fontSize: 14.5, height: 1.6, color: Color(0xFF555555)))),
           Text(it.text ?? '', style: const TextStyle(fontSize: 16, height: 1.6, color: kInk)),
         ]),
       );
@@ -1166,9 +1254,10 @@ class ChatPageState extends State<ChatPage> {
       case 'shot':
         return '截图：说说当时心里怎么想的';
       case 'twin':
-        return f['stage'] == 'role'
-            ? '分身对话：先选你的身份'
-            : (f['fix'] != null ? '分身对话：打出你会怎么回' : '分身对话：对面是「你」，你是他的${f['role']}');
+        if (f['stage'] == 'role') return '分身对话：先选你的身份';
+        if (f['stage'] == 'scene') return '分身对话：定一下「你」此刻的情境';
+        if (f['fix'] != null) return '分身对话：在这个情境下，打出你会怎么回';
+        return '分身 · 你是他的${f['role']} · ${Engine.ctxShort(f['ctx'] as Map?, sceneMax: 14)}';
       case 'behavior':
         return f['stage'] == 'state' ? '记行为：先选一个状态' : '记行为：${f['state']}时身体会做什么';
       case 'dubbing':
@@ -1188,6 +1277,17 @@ class ChatPageState extends State<ChatPage> {
       child: SafeArea(
         top: false,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (_flow == null)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _editNow,
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 5),
+                child: Text(_now == null ? '此刻什么心情、什么状态？点这里标一下' : '此刻 · ${Engine.ctxShort(_now)}',
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, color: _now == null ? kSub : kLink)),
+              ),
+            ),
           if (hint != null)
             Container(
               color: Colors.white,
@@ -1195,6 +1295,12 @@ class ChatPageState extends State<ChatPage> {
               child: Row(children: [
                 Expanded(child: Text(hint, style: const TextStyle(fontSize: 12.5, color: kThoughtInk))),
                 if (_flow?['type'] == 'variant' && _flow?['stage'] == 'clips') link('完成', _finishVariant),
+                if (_flow?['type'] == 'twin' && _flow?['stage'] == 'chat' && _flow?['fix'] == null)
+                  link('换情境', () async {
+                    _flow!['stage'] = 'scene';
+                    await _setFlow(_flow);
+                    await _twinAskScene();
+                  }),
                 link(_flow == null ? '退出' : (_flow!['type'] == 'twin' ? '结束' : '不答了'), () async {
                   if (_flow != null) {
                     if (_flow!['type'] == 'twin') {

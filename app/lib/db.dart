@@ -83,7 +83,7 @@ const _imagesDdl = '''CREATE TABLE images(
 // 分身测试：AI 扮演本人回的每一句，以及本人的评价（像不像）和改写。
 const _evalsDdl = '''CREATE TABLE evals(
     id TEXT PRIMARY KEY, created_at TEXT NOT NULL, role TEXT, incoming TEXT NOT NULL, reply TEXT NOT NULL, inner TEXT,
-    liked INTEGER, correction TEXT, model TEXT)''';
+    liked INTEGER, correction TEXT, model TEXT, context TEXT)''';
 
 // 行为印记：某种状态下的动作、表情、姿态、习惯。由模型从原话里提取，可重算。
 // source_id 是来源记录的编号（树洞里是整段对话的编号）。
@@ -91,7 +91,7 @@ const _behaviorsDdl = '''CREATE TABLE behaviors(
     id TEXT PRIMARY KEY, source_id TEXT NOT NULL, created_at TEXT NOT NULL, state TEXT, action TEXT NOT NULL,
     category TEXT, body_part TEXT, situation TEXT, model TEXT)''';
 
-const _jsonCols = {'audio_ids', 'label', 'data', 'meta'};
+const _jsonCols = {'audio_ids', 'label', 'data', 'meta', 'context'};
 
 Json _decode(Map<String, Object?> r) {
   final m = Json.from(r);
@@ -115,7 +115,7 @@ class Store {
     root = dir ?? await getApplicationDocumentsDirectory();
     db = await openDatabase(
       p.join(root.path, 'imprint.db'),
-      version: 4,
+      version: 5,
       onCreate: (d, v) async {
         for (final s in _ddl) {
           await d.execute(s);
@@ -131,6 +131,8 @@ class Store {
           await d.execute(_factsDdl);
           await d.execute(_imagesDdl);
         }
+        // 第 5 版：分身的每句回复记下当时设定的情境（背景、心情、状态）
+        if (from >= 3 && from < 5) await d.execute('ALTER TABLE evals ADD COLUMN context TEXT');
       },
     );
   }
@@ -468,10 +470,19 @@ class Store {
 
   // ---------- 分身测试 ----------
 
-  Future<String> addEval({required String role, required String incoming, required String reply, String? inner, String? model}) async {
+  Future<String> addEval(
+      {required String role, required String incoming, required String reply, String? inner, String? model, Map? context}) async {
     final id = newId();
-    await db.insert('evals',
-        {'id': id, 'created_at': nowIso(), 'role': role, 'incoming': incoming, 'reply': reply, 'inner': inner, 'model': model});
+    await db.insert('evals', {
+      'id': id,
+      'created_at': nowIso(),
+      'role': role,
+      'incoming': incoming,
+      'reply': reply,
+      'inner': inner,
+      'model': model,
+      'context': context == null ? null : jsonEncode(context),
+    });
     return id;
   }
 
@@ -571,7 +582,7 @@ class Store {
     ]) {
       await db.delete(t);
     }
-    await db.delete('kv', where: "k IN ('flow','sid','auto_day')");
+    await db.delete('kv', where: "k IN ('flow','sid','auto_day','now')");
     for (final name in ['audio', 'images', 'kernel']) {
       final d = Directory(p.join(root.path, name));
       if (await d.exists()) await d.delete(recursive: true);

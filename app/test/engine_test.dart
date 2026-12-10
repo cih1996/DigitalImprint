@@ -172,6 +172,59 @@ void main() {
     expect(await eng.personaProfile(), contains('朋友说：「周末出来吃饭不」 他回：「吃啥 我请」'));
   });
 
+  test('分身：先定情境，回复、评价、示范都带着情境', () async {
+    final list = await eng.twinScenarios('朋友');
+    expect(list.length, 3);
+    expect(list.first['state'], ['很累']);
+    final r = await eng.twinReply('朋友', [
+      {'role': 'user', 'content': '出来喝酒'}
+    ], sessionId: 's2', ctx: list.first);
+    expect(r['replies'], ['不去了', '累']); // 同一个人，累的时候回得不一样
+    final ev = await store.addEval(role: '朋友', incoming: '出来喝酒', reply: '不去了\n累', context: list.first);
+    expect(((await store.getEval(ev))!['context'] as Map)['mood'], ['烦']);
+    await eng.answer(mode: 'correction', promptText: '出来喝酒', said: '改天吧 今天废了', meta: {'addressee': '朋友', ...list.first});
+    expect(await eng.personaProfile(), contains('（烦 · 很累 · 周五晚上加班到十点，刚上地铁）朋友说：「出来喝酒」 他回：「改天吧 今天废了」'));
+    await eng.twinEnd();
+  });
+
+  test('AI 出题：带情境的题，回答带着题里设定的心情和状态', () async {
+    final q = (await eng.aiQuestion())!;
+    expect(q['ai'], true);
+    expect(q['dimension'], 'C');
+    expect(q['scene'], contains('王总'));
+    final a = await eng.answer(
+        questionId: q['id'] as String,
+        promptText: '${Engine.ctxText(q, sep: '；')}\n${q['text']}',
+        meta: {'ai': true, 'scene': q['scene'], 'mood': q['mood'], 'state': q['state']},
+        said: '明早给您',
+        thought: '又来');
+    final e = (await store.getEntry(a['entry_id'] as String))!;
+    expect(e['prompt_text'], contains('方案明早能给我吗'));
+    expect(Engine.ctxShort(Engine.entryCtx(e)), startsWith('烦 · 很累'));
+    expect((await eng.nextQuestion())!['ai'], isNull); // 题库照常能用
+    expect(await eng.personaProfile(), contains('嘴上说：「明早给您」 心里想：「又来」'));
+  });
+
+  test('此刻的心情和状态：标了以后说的话都带着，过三小时失效', () async {
+    await eng.setNow({
+      'mood': ['烦'],
+      'state': ['很累'],
+      'scene': ['在公司', '刚被叫去改方案']
+    });
+    expect(Engine.ctxShort(await eng.now()), '烦 · 很累 · 在公司，刚被叫去改方案');
+    final r = await eng.treehole(text: '又要加班');
+    expect((((await store.getEntry(r['entry_id'] as String))!['meta'] as Map)['now'] as Map)['mood'], ['烦']);
+    await eng.idle();
+    final a = await eng.answer(mode: 'dubbing', promptText: '对同事', said: '行吧我改');
+    expect(Engine.ctxShort(Engine.entryCtx((await store.getEntry(a['entry_id'] as String))!)), startsWith('烦 · 很累'));
+    expect(await eng.personaProfile(), contains('烦 · 很累 · 在公司，刚被叫去改方案；对同事）「行吧我改」'));
+    await store.kvSet('now', jsonEncode({'mood': ['烦'], 'at': 0}));
+    expect(await eng.now(), isNull);
+    await eng.setNow({'mood': ['烦']});
+    await eng.setNow(const {});
+    expect(await eng.now(), isNull);
+  });
+
   test('导出包：表、截图文件、中文内容', () async {
     final zip = ZipDecoder().decodeBytes((await eng.export(tmpDir: dir)).readAsBytesSync());
     final names = zip.files.map((f) => f.name).toSet();
@@ -200,9 +253,23 @@ void main() {
     await store.db.close();
     store = Store();
     await store.open(dir: dir);
-    expect((await store.db.rawQuery('PRAGMA user_version')).first.values.first, 4);
+    expect((await store.db.rawQuery('PRAGMA user_version')).first.values.first, 5);
     expect(await store.evalScore(), [0, 0]);
     expect(await store.facts(), isEmpty);
     expect((await store.entries(limit: 500, userOnly: false)).length, n);
+  });
+
+  test('旧数据库升级：第 4 版的分身评价表补上情境一列', () async {
+    await store.addEval(role: '朋友', incoming: '在吗', reply: '在');
+    await store.db.execute('ALTER TABLE evals DROP COLUMN context');
+    await store.db.execute('PRAGMA user_version = 4');
+    await store.db.close();
+    store = Store();
+    await store.open(dir: dir);
+    final id = await store.addEval(role: '朋友', incoming: '出来', reply: '不了', context: {
+      'mood': ['烦']
+    });
+    expect(((await store.getEval(id))!['context'] as Map)['mood'], ['烦']);
+    expect((await store.dump('evals', 'id')).length, 2);
   });
 }

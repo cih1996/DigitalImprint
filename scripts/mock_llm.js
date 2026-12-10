@@ -21,6 +21,14 @@ const shot = {
   people: [], behaviors: [], facts: [{ category: '习惯作息', content: '他周末更想自己待着', about: null }],
 };
 const twin = { replies: ['行吧', '你说了算'], inner: '懒得争了' };
+// 设了情境（很累）时分身回得不一样
+const twinTired = { replies: ['不去了', '累'], inner: '只想回家躺着' };
+const scenarios = { scenarios: [
+  { scene: '周五晚上加班到十点，刚上地铁', mood: '烦', state: '很累' },
+  { scene: '周六中午在家刚睡醒', mood: '平静', state: '刚睡醒' },
+  { scene: '周三下午正在开会', mood: '焦虑', state: '正忙' },
+] };
+const question = { dimension: 'C', scene: '周五晚上十点你还在公司加班，王总在群里@你："方案明早能给我吗？"', mood: '烦', state: '很累', question: '你会怎么回？把要发出去的话原样打出来。' };
 const extract = Object.assign({}, extractFull, { facts: [] });
 const classify = {
   reply: '这个很你，记住了。',
@@ -48,19 +56,19 @@ http.createServer((req, res) => {
         res.statusCode = 400;
         return res.end('{"error":"no image"}');
       }
-      let out = sys.includes('聊天记录截图') ? shot : sys.includes('你要扮演一个真实的人') ? twin : sys.includes('树洞"，用户的') ? treehole : sys.includes('倾诉') ? extract : classify;
+      let out = sys.includes('给他出一道题') ? question : sys.includes('设想 3 个') ? scenarios : sys.includes('聊天记录截图') ? shot : sys.includes('你要扮演一个真实的人') ? (sys.includes('【他此刻的情境】') && sys.includes('很累') ? twinTired : twin) : sys.includes('树洞"，用户的') ? treehole : sys.includes('倾诉') ? extract : classify;
       // 测试用的暗号：检查上下文裁剪、残缺回复的修复
       const said = typeof last === 'string' ? last : '';
-      if (said.includes('【条数】')) out = Object.assign({}, out, { reply: 'n=' + body.messages.length, asked_followup: false });
+      if (said.startsWith('【条数】')) out = Object.assign({}, out, { reply: 'n=' + body.messages.length, asked_followup: false });
       let content = JSON.stringify(out);
       let finish = 'stop';
-      if (said.includes('【截断】')) {
+      if (said.startsWith('【截断】')) {
         content = JSON.stringify(out, null, 2);
         content = content.slice(0, Math.floor(content.length * 0.7));
         finish = 'length';
       }
-      if (said.includes('【围栏】')) content = '好的，结果如下：\n```json\n' + content + '\n```';
-      if (said.includes('【直说】')) content = '我在听，你慢慢说。';
+      if (said.startsWith('【围栏】')) content = '好的，结果如下：\n```json\n' + content + '\n```';
+      if (said.startsWith('【直说】')) content = '我在听，你慢慢说。';
       if (body.stream) {
         // 内核走流式
         res.setHeader('Content-Type', 'text/event-stream');

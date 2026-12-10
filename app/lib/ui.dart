@@ -223,3 +223,111 @@ class Playback {
     }
   }
 }
+
+
+/// 标"此刻"：心情、身体和精力状态、在哪在干嘛。返回 {mood, state, scene}；全空表示清掉。取消返回 null。
+Future<Map<String, dynamic>?> showNowSheet(BuildContext context, {Map? init}) => showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: kBar,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(14))),
+      builder: (_) => _NowSheet(init: init ?? const {}),
+    );
+
+class _NowSheet extends StatefulWidget {
+  const _NowSheet({required this.init});
+  final Map init;
+  @override
+  State<_NowSheet> createState() => _NowSheetState();
+}
+
+class _NowSheetState extends State<_NowSheet> {
+  static const _moods = ['开心', '平静', '兴奋', '烦', '生气', '焦虑', '难过', '委屈', '无聊', '尴尬', '期待', '麻木'];
+  static const _states = ['精力不错', '很累', '困', '正忙', '闲着', '刚睡醒', '饿', '吃撑了', '喝了酒', '不舒服', '刚运动完', '赶时间'];
+  static const _scenes = ['在家', '在公司', '路上', '床上', '在外面吃饭', '和朋友一起', '一个人', '开会中', '刚下班', '深夜'];
+
+  Set<String> _init(String k) {
+    final v = widget.init[k];
+    return {
+      for (final x in (v is List ? v : [if (v != null) v])) ...'$x'.split('，').where((s) => s.isNotEmpty)
+    };
+  }
+
+  late final Set<String> mood = _init('mood');
+  late final Set<String> state = _init('state');
+  late final Set<String> scene = {..._init('scene').where(_scenes.contains)};
+  late final more = TextEditingController(text: _init('scene').where((s) => !_scenes.contains(s)).join('，'));
+
+  Widget _group(String name, List<String> all, Set<String> picked) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(padding: const EdgeInsets.only(top: 14, bottom: 7), child: Text(name, style: const TextStyle(fontSize: 13, color: kSub))),
+        Wrap(spacing: 7, runSpacing: 7, children: [
+          for (final t in {...all, ...picked})
+            GestureDetector(
+              onTap: () => setState(() => picked.contains(t) ? picked.remove(t) : picked.add(t)),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: picked.contains(t) ? kGreenDk : Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: picked.contains(t) ? kGreenDk : const Color(0xFFD8D8D8)),
+                ),
+                child: Text(t, style: TextStyle(fontSize: 13.5, color: picked.contains(t) ? Colors.white : kInk)),
+              ),
+            ),
+        ]),
+      ]);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.of(context).viewInsets.bottom + 20),
+      child: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('此刻的你', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: kInk)),
+          const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text('接下来三小时内你说的话都会带上它，以后才知道这些话是在什么情况下说的。', style: TextStyle(fontSize: 12.5, color: kSub, height: 1.5))),
+          _group('心情', _moods, mood),
+          _group('身体和精力', _states, state),
+          _group('在哪、在干嘛', _scenes, scene),
+          const SizedBox(height: 12),
+          TextField(
+            controller: more,
+            style: const TextStyle(fontSize: 15),
+            decoration: const InputDecoration(
+                hintText: '还想补一句：刚发生了什么、手上在做什么', isDense: true, filled: true, fillColor: Colors.white, border: InputBorder.none),
+          ),
+          const SizedBox(height: 16),
+          Row(children: [
+            Expanded(
+              child: GestureDetector(
+                onTap: () => Navigator.pop(context, <String, dynamic>{}),
+                child: Container(
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(vertical: 11),
+                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(6)),
+                    child: const Text('清掉', style: TextStyle(fontSize: 15, color: kInk))),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              flex: 2,
+              child: GestureDetector(
+                onTap: () => Navigator.pop(context, <String, dynamic>{
+                  'mood': mood.toList(),
+                  'state': state.toList(),
+                  'scene': [...scene, if (more.text.trim().isNotEmpty) more.text.trim()],
+                }),
+                child: Container(
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(vertical: 11),
+                    decoration: BoxDecoration(color: kGreenDk, borderRadius: BorderRadius.circular(6)),
+                    child: const Text('就是这样', style: TextStyle(fontSize: 15, color: Colors.white))),
+              ),
+            ),
+          ]),
+        ]),
+      ),
+    );
+  }
+}

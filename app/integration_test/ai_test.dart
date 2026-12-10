@@ -68,8 +68,11 @@ void main() {
     await plus('和分身聊');
     expect(find.textContaining('了解得还少'), findsOneWidget);
     await t.tap(find.text('朋友'));
+    await wait(3);
+    // 先定情境：AI 给出几个，挑一个
+    await t.tap(find.textContaining('周六中午在家刚睡醒').last);
     await wait(1.5);
-    expect(find.text('分身对话：对面是「你」，你是他的朋友'), findsOneWidget);
+    expect(find.textContaining('分身 · 你是他的朋友 · 平静'), findsOneWidget);
     await say('周末出来吃饭不');
     expect(find.text('扮演朋友'), findsOneWidget);
     expect(find.text('行吧'), findsOneWidget);
@@ -77,7 +80,7 @@ void main() {
     expect(find.text('心里：懒得争了'), findsOneWidget);
     await t.tap(find.text('不像我'));
     await wait(1.5);
-    expect(find.text('分身对话：打出你会怎么回'), findsOneWidget);
+    expect(find.text('分身对话：在这个情境下，打出你会怎么回'), findsOneWidget);
     await say('吃啥 我请');
     expect(find.text('我会这么回'), findsOneWidget);
     expect(find.textContaining('这句会作为你的原话'), findsOneWidget);

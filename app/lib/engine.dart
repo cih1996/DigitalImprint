@@ -49,6 +49,117 @@ class Engine {
     return text;
   }
 
+  // ---------- 情境：心情、状态、场景 ----------
+  // 同一句话，累的时候和开心的时候说出来不一样。记录和扮演都要带上当时的情境，否则以后没法还原。
+  // 情境是一个 Map：mood（心情）、state（身体和精力状态）、scene（场景或背景），三项都可以没有。
+
+  static List<String> _ctxList(Object? v) => [
+        for (final x in (v is List ? v : [v]))
+          if (x != null && x.toString().trim().isNotEmpty) x.toString().trim()
+      ];
+
+  /// 写全的说法：「心情：烦｜状态：很累｜场景：加班到十点，在地铁上」
+  static String ctxText(Map? c, {String sep = '｜'}) {
+    if (c == null) return '';
+    final mood = _ctxList(c['mood']), state = _ctxList(c['state']), scene = _ctxList(c['scene']);
+    return [
+      if (scene.isNotEmpty) '场景：${scene.join('，')}',
+      if (mood.isNotEmpty) '心情：${mood.join('、')}',
+      if (state.isNotEmpty) '状态：${state.join('、')}',
+    ].join(sep);
+  }
+
+  /// 短标签：「烦 · 很累 · 加班到十点，在地铁上」
+  static String ctxShort(Map? c, {int sceneMax = 24}) {
+    if (c == null) return '';
+    final scene = _ctxList(c['scene']).join('，');
+    return [
+      ..._ctxList(c['mood']),
+      ..._ctxList(c['state']),
+      if (scene.isNotEmpty) scene.length > sceneMax ? '${scene.substring(0, sceneMax)}…' : scene,
+    ].join(' · ');
+  }
+
+  static Json? _ctxClean(Map? c) {
+    if (c == null) return null;
+    final out = <String, dynamic>{
+      for (final k in const ['mood', 'state', 'scene'])
+        if (_ctxList(c[k]).isNotEmpty) k: k == 'scene' ? _ctxList(c[k]).join('，') : _ctxList(c[k]),
+    };
+    return out.isEmpty ? null : out;
+  }
+
+  /// 一条记录带的情境：题目或分身设定的情境优先，其次是记录时用户自己标的"此刻"。
+  static Map? entryCtx(Json e) {
+    final m = e['meta'];
+    if (m is! Map) return null;
+    final own = _ctxClean(m);
+    return own ?? (m['now'] is Map ? m['now'] as Map : null);
+  }
+
+  static const _nowTtlMs = 3 * 60 * 60 * 1000;
+
+  /// 用户标的"此刻"：心情、状态、在哪。三小时内有效，过了就当没标，免得旧状态一直挂着。
+  Future<Json?> now() async {
+    final s = await store.kvGet('now');
+    if (s == null) return null;
+    final m = Json.from(jsonDecode(s) as Map);
+    if (DateTime.now().millisecondsSinceEpoch - (m['at'] as int? ?? 0) > _nowTtlMs) return null;
+    return _ctxClean(m);
+  }
+
+  Future<void> setNow(Map? ctx) async {
+    final c = _ctxClean(ctx);
+    await store.kvSet('now', c == null ? null : jsonEncode({...c, 'at': DateTime.now().millisecondsSinceEpoch}));
+  }
+
+  // ---------- AI 出题 ----------
+
+  /// 让模型按已有的数据出一道带情境的题：场面、设定的心情和状态、问他会怎么回。
+  /// 没配模型返回 null；模型出错会抛出，调用方退回题库。
+  Future<Json?> aiQuestion() async {
+    if (!cfg.hasLlm) return null;
+    final dimN = <String, int>{};
+    for (final l in await store.questionLogAgg()) {
+      final q = l['question_id'] as String;
+      dimN[q[0]] = (dimN[q[0]] ?? 0) + (l['n'] as int);
+    }
+    final recent = [
+      for (final e in await store.entries(limit: 40))
+        if (e['prompt_text'] is String && e['mode'] != 'correction') (e['prompt_text'] as String).replaceAll('\n', ' ')
+    ].take(15).toList();
+    final facts = (await store.facts()).take(25).map((f) => '${f['content']}').toList();
+    final people = (await store.people()).take(12).map((x) => '${x['name']}${x['relation'] != null ? '（${x['relation']}）' : ''}').toList();
+    final v = await chatJson(cfg, questionPrompt(), [
+      {
+        'role': 'user',
+        'content': '已答题数：${dims.entries.map((e) => '${e.key} ${e.value} ${dimN[e.key] ?? 0}').join('；')}\n'
+            '关于他已知的事实：${facts.isEmpty ? '（还没有）' : facts.join('；')}\n'
+            '他生活里的人：${people.isEmpty ? '（还没有）' : people.join('、')}\n'
+            '最近问过的题：${recent.isEmpty ? '（还没有）' : recent.map((r) => '\n- ${_clip(r)}').join()}'
+      }
+    ]);
+    final text = (v['question'] ?? '').toString().trim();
+    final scene = (v['scene'] ?? '').toString().trim();
+    if (text.isEmpty || scene.isEmpty) throw Exception('模型没出成题');
+    var dim = (v['dimension'] ?? '').toString().trim().toUpperCase();
+    dim = dim.isEmpty ? '' : dim[0];
+    if (!dims.containsKey(dim)) {
+      dim = (dims.keys.toList()..sort((a, b) => (dimN[a] ?? 0).compareTo(dimN[b] ?? 0))).first;
+    }
+    final ctx = _ctxClean({'scene': scene, 'mood': v['mood'], 'state': v['state']})!;
+    return {
+      'id': '$dim-ai-${newId()}',
+      'dimension': dim,
+      'kind': '情境',
+      'voice': false,
+      'retest': false,
+      'ai': true,
+      'text': text,
+      ...ctx,
+    };
+  }
+
   // ---------- 多轮对话：上下文的裁剪和压缩 ----------
 
   static const _clipChars = 800; // 单条消息发给模型时最多带这么多字
@@ -172,9 +283,11 @@ class Engine {
       }
     }
     final sid = sessionId ?? newId();
+    final nowCtx = await now();
     final eid = await store.insertEntry(
       mode: 'treehole',
       sessionId: sid,
+      meta: nowCtx == null ? null : {'now': nowCtx},
       saidText: thought ? null : content,
       thoughtText: thought ? content : null,
       inputType: audioId == null ? 'text' : (typed ? 'text_with_voice' : 'voice'),
@@ -192,7 +305,7 @@ class Engine {
     try {
       final v = await _converse(
         session: 'th_$sid',
-        system: treeholePrompt(followups),
+        system: treeholePrompt(followups, now: ctxText(nowCtx, sep: '；')),
         history: await _sessionMessages(sid),
         summary: _episodeSummary(prev),
       );
@@ -310,10 +423,12 @@ class Engine {
     bool skipped = false,
     Map? meta,
   }) async {
-    final q = questionId == null ? null : questions.firstWhere((x) => x['id'] == questionId);
+    final q = questionId == null ? null : questions.where((x) => x['id'] == questionId).firstOrNull; // AI 出的题不在题库里
     final m = mode ?? (q?['kind'] == '配音' ? 'dubbing' : q?['kind'] == '多版本' ? 'variant' : 'daily');
     final hasText = (said ?? '').isNotEmpty || (thought ?? '').isNotEmpty;
     final ids = clips.map((c) => c.audioId).toList();
+    final nowCtx = skipped ? null : await now();
+    if (nowCtx != null) meta = {...?meta, 'now': nowCtx};
     final eid = await store.insertEntry(
       mode: m,
       questionId: questionId,
@@ -507,15 +622,19 @@ class Engine {
     final entries = await store.entries(limit: 120);
     final said = <String>[], inner = <String>[], fixes = <String>[];
     for (final e in entries) {
-      final s = e['said_text'], t = e['thought_text'], q = e['prompt_text'];
+      final s = e['said_text'], t = e['thought_text'];
+      var q = e['prompt_text'];
       if (e['mode'] == 'behavior') continue;
+      // 当时的心情、状态、场景写在前面，扮演时才能按情境找到该参考的原话
+      final c = ctxShort(entryCtx(e), sceneMax: 40);
+      if (c.isNotEmpty && e['mode'] != 'correction') q = q == null ? c : '$c；$q';
       if (e['mode'] == 'correction' && s != null) {
         final who = e['meta'] is Map ? (e['meta'] as Map)['addressee'] : null;
-        fixes.add('- ${who ?? '别人'}说：「${cut(q, 80)}」 他回：「${cut(s)}」');
+        fixes.add('- ${c.isEmpty ? '' : '（$c）'}${who ?? '别人'}说：「${cut(q, 80)}」 他回：「${cut(s)}」');
       } else if (s != null && t != null) {
-        inner.add('- ${q == null ? '' : '（${cut(q, 50)}）'}嘴上说：「${cut(s)}」 心里想：「${cut(t)}」');
+        inner.add('- ${q == null ? '' : '（${cut(q, 90)}）'}嘴上说：「${cut(s)}」 心里想：「${cut(t)}」');
       } else if (s != null) {
-        said.add('- ${q == null ? '' : '（${cut(q, 50)}）'}「${cut(s)}」');
+        said.add('- ${q == null ? '' : '（${cut(q, 90)}）'}「${cut(s)}」');
       } else if (t != null) {
         inner.add('- 没说出口的想法：「${cut(t)}」');
       }
@@ -566,10 +685,10 @@ class Engine {
   /// 以用户本人的口气回一条消息。history 是这次分身对话到目前为止的往来（user = 对面的人，assistant = 分身），
   /// 最后一条是对面刚发来的。sessionId 是这次分身对话的编号，内核按它记上下文。
   /// 返回 replies（一条或连发的几条）和 inner（心里话）。
-  Future<Json> twinReply(String role, List<Map<String, String>> history, {String? sessionId}) async {
+  Future<Json> twinReply(String role, List<Map<String, String>> history, {String? sessionId, Map? ctx}) async {
     final v = await _converse(
       session: 'tw_${sessionId ?? 'default'}',
-      system: twinPrompt(await personaProfile(), role),
+      system: twinPrompt(await personaProfile(), role, situation: ctxText(ctx, sep: '\n')),
       history: [
         for (final m in history) {'role': m['role']!, 'content': _clip(m['content']!)}
       ],
@@ -584,6 +703,18 @@ class Engine {
     if (replies.isEmpty) throw Exception('模型返回里没有回复');
     final inner = v['inner']?.toString().trim();
     return {'replies': replies, 'inner': inner == null || inner.isEmpty || inner == 'null' ? null : inner};
+  }
+
+  /// 给分身对话出几个情境（背景、心情、状态）让用户挑。
+  Future<List<Json>> twinScenarios(String role) async {
+    final profile = await personaProfile();
+    final v = await chatJson(cfg, twinScenePrompt(role), [
+      {'role': 'user', 'content': '他的档案：\n${profile.length > 3000 ? profile.substring(0, 3000) : profile}'}
+    ]);
+    return [
+      for (final s in (v['scenarios'] as List? ?? const []))
+        if (s is Map && _ctxClean(s)?['scene'] != null) _ctxClean(s)!
+    ].take(3).toList();
   }
 
   /// 用户示范了"我会这么回"：把内核上下文里分身的上一句换成用户的说法，后面的对话照这个接。
