@@ -1,0 +1,23 @@
+[package]
+name = "di_ak"
+version = "0.1.0"
+edition = "2021"
+description = "把 AgentKernel 嵌进数字印记应用：一个阻塞的 C 接口，JSON 进，JSON 出"
+license = "MIT"
+
+[lib]
+crate-type = ["staticlib", "cdylib"]
+
+# AgentKernel 源码由 scripts/build_kernel.sh 拉到 app/native/AgentKernel（不入库）
+[dependencies]
+core-protocol = { path = "../AgentKernel/crates/core-protocol" }
+core-runtime = { path = "../AgentKernel/crates/core-runtime" }
+core-storage = { path = "../AgentKernel/crates/core-storage" }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+codegen-units = 4
+
+[workspace]

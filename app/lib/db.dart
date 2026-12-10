@@ -324,6 +324,11 @@ class Store {
     await db.delete('images', where: 'entry_id=?', whereArgs: [id]);
     await db.delete('question_log', where: 'entry_id=?', whereArgs: [id]);
     await db.rawDelete("DELETE FROM chat WHERE json_extract(meta,'\$.entry_id')=?", [id]);
+    // 内核里这段对话的上下文也一起删，删掉的话不再发给模型
+    if (e['session_id'] != null) {
+      final k = Directory(p.join(root.path, 'kernel', 'sessions', 'th_${e['session_id']}'));
+      if (await k.exists()) await k.delete(recursive: true);
+    }
   }
 
   // ---------- 答题日志 ----------
@@ -567,7 +572,7 @@ class Store {
       await db.delete(t);
     }
     await db.delete('kv', where: "k IN ('flow','sid','auto_day')");
-    for (final name in ['audio', 'images']) {
+    for (final name in ['audio', 'images', 'kernel']) {
       final d = Directory(p.join(root.path, name));
       if (await d.exists()) await d.delete(recursive: true);
     }

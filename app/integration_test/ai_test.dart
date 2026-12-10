@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:digital_imprint/db.dart';
+import 'package:digital_imprint/kernel.dart';
 import 'package:digital_imprint/llm.dart';
 import 'package:digital_imprint/main.dart' as app;
 import 'package:flutter_test/flutter_test.dart';
@@ -50,6 +51,9 @@ void main() {
     // 树洞：有回应
     await say('今天被王总当众说了一顿');
     expect(find.text('这也太气人了吧。他原话怎么说的？'), findsOneWidget);
+    // 这句是嵌在应用里的 AgentKernel 回的（原生通道 → 静态库）
+    expect(await Kernel.ready(), true, reason: Kernel.status);
+    expect(app.debugEngine!.lastContext, isNotNull);
 
     // 记行为：模型的回应和提取
     await plus('记行为');
@@ -89,6 +93,7 @@ void main() {
     final texts = entries.map((e) => '${e['mode']}:${e['said_text']}').toSet();
     expect(texts.contains('correction:吃啥 我请'), true);
     expect(texts.any((x) => x.contains('周末出来吃饭不') || x.contains('那就周六')), false);
+    await app.debugEngine!.idle(); // 树洞的要素在后台整理
     final beh = (await store.behaviors()).map((b) => '${b['state']}:${b['action']}').toSet();
     expect(beh.containsAll(['紧张:抖腿', '生气:攥紧拳头']), true);
     // 截图：存图和想法，交给（假的）看图模型读

@@ -56,3 +56,7 @@ app/ios/Flutter/Generated.xcconfig
 app/ios/Flutter/flutter_export_environment.sh
 **/xcuserdata/
 *.ipa
+
+# 嵌入的 AgentKernel：源码由 scripts/build_kernel.sh 拉取，编出来的库不入库
+app/native/AgentKernel/
+app/ios/Kernel/

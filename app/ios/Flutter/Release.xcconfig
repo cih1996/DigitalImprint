@@ -1,1 +1,5 @@
 #include "Generated.xcconfig"
+
+// 嵌入的 AgentKernel 静态库，由 scripts/build_kernel.sh 编出来（真机和模拟器各一份，不入库）
+OTHER_LDFLAGS[sdk=iphoneos*] = $(inherited) $(SRCROOT)/Kernel/iphoneos/libdi_ak.a
+OTHER_LDFLAGS[sdk=iphonesimulator*] = $(inherited) $(SRCROOT)/Kernel/iphonesimulator/libdi_ak.a

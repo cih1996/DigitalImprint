@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'db.dart';
+import 'kernel.dart';
 import 'llm.dart';
 
 const dims = {
@@ -48,6 +49,77 @@ class Engine {
     return text;
   }
 
+  // ---------- 多轮对话：上下文的裁剪和压缩 ----------
+
+  static const _clipChars = 800; // 单条消息发给模型时最多带这么多字
+  static const _extractKeep = 30; // 后台整理时最多看最近这么多条
+
+  /// 最近一轮对话里，内核实际发给模型的消息数和会话总消息数（没走内核时为 null）。
+  List<int>? lastContext;
+
+  Future<void> _bg = Future.value();
+
+  /// 等后台的整理做完。界面一般不用等；测试和需要马上读结果的地方用。
+  Future<void> idle() => _bg;
+
+  Directory get kernelDir => Directory(p.join(store.root.path, 'kernel'));
+
+  String _clip(String s) => s.length > _clipChars ? '${s.substring(0, _clipChars)}…' : s;
+
+  /// 一轮对话。优先交给内核 AgentKernel：消息日志它全留着，发给模型的只有最近 retain 轮，
+  /// 更早的靠 summary 这段摘要带着。内核用不了时，自己按同样的办法裁剪后直接请求。
+  /// history 是到目前为止的完整往来，最后一条是这次的话。
+  Future<Json> _converse({
+    required String session,
+    required String system,
+    required List<Map<String, String>> history,
+    String? summary,
+    int trigger = 16,
+    int retain = 5,
+  }) async {
+    final base = Kernel.baseFor(cfg.llmBase);
+    if (base != null && await Kernel.ready()) {
+      final r = await Kernel.call({
+        'op': 'chat',
+        'data_dir': kernelDir.path,
+        'session_id': session,
+        'provider': {'base_url': base, 'api_key': cfg.llmKey, 'model': cfg.llmModel},
+        'system_prompt': system,
+        'message': history.last['content'],
+        'seed': summary,
+        'trim': {'trigger': trigger, 'retain': retain},
+        'timeout_s': 90,
+      });
+      if (r['ok'] != true) throw Exception('${r['error']}');
+      lastContext = [r['context_messages'] as int? ?? 0, r['total_messages'] as int? ?? 0];
+      final content = (r['content'] ?? '').toString().trim();
+      try {
+        return parseModelJson(content);
+      } on FormatException {
+        // 模型没按 JSON 回、直接说了话：就把这段话当回复用，不让对话断掉
+        if (content.isEmpty || content.startsWith('{')) throw Exception('模型这次没回完整，再发一次试试');
+        return {'_text': content};
+      }
+    }
+    lastContext = null;
+    final keep = retain * 2 + 1;
+    final clipped = history.length > keep;
+    return chatJson(cfg, system, [
+      if (clipped && summary != null) {'role': 'system', 'content': summary},
+      ...(clipped ? history.sublist(history.length - keep) : history),
+    ]);
+  }
+
+  /// 清掉内核里用不着的会话（只留 keep）。树洞换了新话题、分身对话结束时调用。
+  Future<void> _dropKernelSessions(String prefix, {String? keep}) async {
+    final d = Directory(p.join(kernelDir.path, 'sessions'));
+    if (!await d.exists()) return;
+    await for (final f in d.list()) {
+      final name = p.basename(f.path);
+      if (f is Directory && name.startsWith(prefix) && name != keep) await f.delete(recursive: true);
+    }
+  }
+
   // ---------- 树洞 ----------
 
   Future<List<Map<String, String>>> _sessionMessages(String sid) async {
@@ -55,16 +127,39 @@ class Engine {
     for (final e in await store.sessionEntries(sid)) {
       final role = e['role'] == 'assistant' ? 'assistant' : 'user';
       if (e['said_text'] is String) {
-        out.add({'role': role, 'content': e['said_text'] as String});
+        out.add({'role': role, 'content': _clip(e['said_text'] as String)});
       } else if (e['thought_text'] is String) {
-        out.add({'role': role, 'content': '（心里话，没说出口）${e['thought_text']}'});
+        out.add({'role': role, 'content': '（心里话，没说出口）${_clip(e['thought_text'] as String)}'});
       }
     }
     return out;
   }
 
+  /// 一段树洞对话到目前为止整理出的要素，写成几行字。对话被裁短以后靠它带着前文。
+  String? _episodeSummary(Json? ep) {
+    final d = ep?['data'];
+    if (d is! Map) return null;
+    final lines = <String>[
+      for (final (k, name) in const [
+        ('what_happened', '发生了什么'),
+        ('what_i_said', '他说了或做了什么'),
+        ('feeling', '当时的心情'),
+        ('inner_thought', '心里其实怎么想'),
+        ('setting', '场合'),
+      ])
+        if (d[k] is String && (d[k] as String).trim().isNotEmpty) '$name：${d[k]}',
+    ];
+    final people = [
+      for (final x in (d['people'] as List? ?? const []))
+        if (x is Map && x['name'] != null) '${x['name']}${x['relation'] != null ? '（${x['relation']}）' : ''}',
+    ];
+    if (people.isNotEmpty) lines.add('提到的人：${people.join('、')}');
+    return lines.isEmpty ? null : '到目前为止整理出的要素（是更早的对话的摘要）：\n${lines.join('\n')}';
+  }
+
   /// 树洞里说一句。记录一定先落盘；模型不可用时如实返回原因，不编造回复。
-  /// 返回：session_id、entry_id、text（文字或转写）、reply、reason、asr_error、ai_label、crisis。
+  /// 回复只管聊天，尽快回来；事件要素、行为、事实、语气标注放到后台整理（idle() 可以等它做完）。
+  /// 返回：session_id、entry_id、text（文字或转写）、reply、reason、asr_error、crisis。
   Future<Json> treehole({String? sessionId, String? text, String? audioId, bool thought = false}) async {
     final out = <String, dynamic>{'reply': null};
     final typed = text != null && text.trim().isNotEmpty;
@@ -91,33 +186,92 @@ class Engine {
     if (content == null) return out..['reason'] = 'no_transcript';
     if (!cfg.hasLlm) return out..['reason'] = 'llm_not_configured';
 
+    if (sessionId == null) await _dropKernelSessions('th_', keep: 'th_$sid');
     final prev = await store.getEpisode(sid);
     final followups = (prev?['data'] is Map ? (prev!['data'] as Map)['followups'] as int? : null) ?? 0;
     try {
-      final v = await chatJson(cfg, treeholePrompt(followups), await _sessionMessages(sid));
-      final reply = (v['reply'] ?? '').toString().trim();
+      final v = await _converse(
+        session: 'th_$sid',
+        system: treeholePrompt(followups),
+        history: await _sessionMessages(sid),
+        summary: _episodeSummary(prev),
+      );
+      final reply = (v['reply'] ?? v['_text'] ?? '').toString().trim();
       if (reply.isEmpty) throw Exception('模型返回里没有 reply');
       await store.insertEntry(mode: 'treehole', role: 'assistant', sessionId: sid, saidText: reply, model: cfg.llmModel);
-      final ep = v['episode'] is Map ? Map<String, dynamic>.from(v['episode'] as Map) : <String, dynamic>{};
-      ep['followups'] = followups + (v['asked_followup'] == true ? 1 : 0);
-      ep['crisis'] = v['crisis'] == true;
+      final asked = v['asked_followup'] == true || (v['_text'] != null && RegExp(r'[?？]\s*$').hasMatch(reply));
+      // 后台的整理可能刚写过这条，重新读出来只动这两个字段
+      final cur = await store.getEpisode(sid);
+      final ep = cur?['data'] is Map ? Json.from(cur!['data'] as Map) : <String, dynamic>{};
+      ep['followups'] = followups + (asked ? 1 : 0);
+      ep['crisis'] = v['crisis'] == true || ep['crisis'] == true;
       await store.upsertEpisode(sid, ep, cfg.llmModel);
-      await store.touchPeople(ep['people']);
-      await store.replaceBehaviors(sid, v['behaviors'], cfg.llmModel);
-      await store.replaceFacts(sid, v['facts'], cfg.llmModel);
-      if (audioId != null && v['label'] is Map) {
-        await store.addLabel(audioId, 'ai', false, v['label'] as Map, model: cfg.llmModel);
-        out['ai_label'] = v['label'];
-      }
-      await store.setJob(eid, 'done');
       out['reply'] = reply;
-      out['crisis'] = ep['crisis'];
+      out['crisis'] = v['crisis'] == true;
     } catch (e) {
       await store.setJob(eid, 'error', '$e');
       out['reason'] = 'llm_error';
       out['error'] = '$e';
+      return out;
     }
+    _bg = _bg.then((_) async {
+      try {
+        await _extractSession(sid, audioId: audioId);
+        await store.setJob(eid, 'done');
+      } catch (e) {
+        await store.setJob(eid, 'error', '$e');
+      }
+    });
     return out;
+  }
+
+  /// 整理一段树洞对话：事件要素、行为、事实，以及最新这条语音的语气标注。
+  /// 对话太长时只看最近的部分，更早的内容用上次整理的结果带着（这就是压缩）。
+  /// 没有可整理的内容时返回 false。
+  Future<bool> _extractSession(String sid, {List<String> extra = const [], String? audioId}) async {
+    final all = await _sessionMessages(sid)
+      ..addAll(extra.map((t) => {'role': 'user', 'content': _clip(t)}));
+    if (all.isEmpty) return false;
+    final clipped = all.length > _extractKeep;
+    final msgs = clipped ? all.sublist(all.length - _extractKeep) : all;
+    var content = msgs.map((m) => '${m['role'] == 'user' ? '用户' : 'AI'}：${m['content']}').join('\n');
+    if (clipped) {
+      final prev = await store.getEpisode(sid);
+      final d = prev?['data'] is Map ? prev!['data'] as Map : const {};
+      final known = {
+        'episode': {
+          for (final k in const ['what_happened', 'what_i_said', 'feeling', 'inner_thought', 'people', 'setting'])
+            if (d[k] != null) k: d[k],
+        },
+        'behaviors': [
+          for (final b in await store.behaviors())
+            if (b['source_id'] == sid)
+              {'state': b['state'], 'action': b['action'], 'category': b['category'], 'body_part': b['body_part'], 'trigger': b['trigger']},
+        ],
+        'facts': [
+          for (final f in await store.facts())
+            if (f['source_id'] == sid) {'category': f['category'], 'content': f['content'], 'about': f['about']},
+        ],
+      };
+      content = '之前已整理出的内容：\n${jsonEncode(known)}\n\n最近的对话：\n$content';
+    }
+    final v = await chatJson(cfg, extractPrompt(), [
+      {'role': 'user', 'content': content}
+    ]);
+    final ep = v['episode'] is Map ? Map<String, dynamic>.from(v['episode'] as Map) : Map<String, dynamic>.from(v);
+    // 聊天那边可能刚更新过补问次数，以库里最新的为准
+    final cur = await store.getEpisode(sid);
+    final curData = cur?['data'] is Map ? cur!['data'] as Map : const {};
+    ep['followups'] = curData['followups'] ?? 0;
+    ep['crisis'] = v['crisis'] == true || curData['crisis'] == true;
+    await store.upsertEpisode(sid, ep, cfg.llmModel);
+    await store.touchPeople(ep['people']);
+    await store.replaceBehaviors(sid, v['behaviors'] ?? ep['behaviors'], cfg.llmModel);
+    await store.replaceFacts(sid, v['facts'], cfg.llmModel);
+    if (audioId != null && v['label'] is Map && !(await store.labels(audioId)).any((l) => l['source'] == 'ai')) {
+      await store.addLabel(audioId, 'ai', false, v['label'] as Map, model: cfg.llmModel);
+    }
+    return true;
   }
 
   // ---------- 每日一问 ----------
@@ -270,23 +424,8 @@ class Engine {
     if (mode == 'treehole') {
       final sid = e['session_id'] as String?;
       if (sid == null) return null;
-      final msgs = await _sessionMessages(sid);
-      if (e['said_text'] == null && e['thought_text'] == null) {
-        msgs.addAll(transcripts.map((t) => {'role': 'user', 'content': t}));
-      }
-      if (msgs.isEmpty) return null;
-      final convo = msgs.map((m) => '${m['role'] == 'user' ? '用户' : 'AI'}：${m['content']}').join('\n');
-      final v = await chatJson(cfg, extractPrompt(), [
-        {'role': 'user', 'content': convo}
-      ]);
-      final ep = v['episode'] is Map ? Map<String, dynamic>.from(v['episode'] as Map) : Map<String, dynamic>.from(v);
-      ep['crisis'] = v['crisis'] == true;
-      final prev = await store.getEpisode(sid);
-      ep['followups'] = (prev?['data'] is Map ? (prev!['data'] as Map)['followups'] : null) ?? 0;
-      await store.upsertEpisode(sid, ep, cfg.llmModel);
-      await store.touchPeople(ep['people']);
-      await store.replaceBehaviors(sid, v['behaviors'] ?? ep['behaviors'], cfg.llmModel);
-      await store.replaceFacts(sid, v['facts'], cfg.llmModel);
+      final hasText = e['said_text'] != null || e['thought_text'] != null;
+      if (!await _extractSession(sid, extra: hasText ? const [] : transcripts)) return null;
     } else {
       final said = e['said_text'] as String? ?? (transcripts.isEmpty ? null : transcripts.join('\n'));
       if (said == null && e['thought_text'] == null) return null; // 只有音频且没有转写
@@ -424,18 +563,46 @@ class Engine {
     return b.isEmpty ? '（还没有任何记录）' : b.toString();
   }
 
-  /// 以用户本人的口气回一条消息。history 是这次分身对话到目前为止的往来（user = 对面的人，assistant = 分身）。
+  /// 以用户本人的口气回一条消息。history 是这次分身对话到目前为止的往来（user = 对面的人，assistant = 分身），
+  /// 最后一条是对面刚发来的。sessionId 是这次分身对话的编号，内核按它记上下文。
   /// 返回 replies（一条或连发的几条）和 inner（心里话）。
-  Future<Json> twinReply(String role, List<Map<String, String>> history) async {
-    final v = await chatJson(cfg, twinPrompt(await personaProfile(), role), history);
+  Future<Json> twinReply(String role, List<Map<String, String>> history, {String? sessionId}) async {
+    final v = await _converse(
+      session: 'tw_${sessionId ?? 'default'}',
+      system: twinPrompt(await personaProfile(), role),
+      history: [
+        for (final m in history) {'role': m['role']!, 'content': _clip(m['content']!)}
+      ],
+      trigger: 24,
+      retain: 8,
+    );
+    final raw = v['_text'] != null ? (v['_text'] as String).split('\n') : (v['replies'] as List? ?? const []);
     final replies = [
-      for (final r in (v['replies'] as List? ?? const []))
+      for (final r in raw)
         if (r.toString().trim().isNotEmpty) r.toString().trim()
     ];
     if (replies.isEmpty) throw Exception('模型返回里没有回复');
     final inner = v['inner']?.toString().trim();
     return {'replies': replies, 'inner': inner == null || inner.isEmpty || inner == 'null' ? null : inner};
   }
+
+  /// 用户示范了"我会这么回"：把内核上下文里分身的上一句换成用户的说法，后面的对话照这个接。
+  Future<void> twinCorrect(String? sessionId, String text) async {
+    final session = 'tw_${sessionId ?? 'default'}';
+    if (!await Directory(p.join(kernelDir.path, 'sessions', session)).exists() || !await Kernel.ready()) return;
+    await Kernel.call({
+      'op': 'replace_last_assistant',
+      'data_dir': kernelDir.path,
+      'session_id': session,
+      'content': jsonEncode({
+        'replies': [text],
+        'inner': null
+      }),
+    });
+  }
+
+  /// 分身对话结束：这段往来不是用户本人的记录，内核里也不留。
+  Future<void> twinEnd() => _dropKernelSessions('tw_');
 
   // ---------- 导出 ----------
 

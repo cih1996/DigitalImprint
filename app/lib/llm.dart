@@ -53,9 +53,84 @@ class Settings extends ChangeNotifier {
 String _join(String base, String path) => '${base.replaceAll(RegExp(r'/+$'), '')}$path';
 String _short(String s) => s.length > 300 ? s.substring(0, 300) : s;
 
+/// 从模型的回复里取出 JSON 对象。模型偶尔会在外面包一层代码围栏、前后带几句话，
+/// 或者回到一半就断了（这时报出来就是 Unexpected end of input）。能修就修，修不了才抛错。
+Map<String, dynamic> parseModelJson(String raw) {
+  final start = raw.indexOf('{');
+  if (start < 0) throw const FormatException('模型回的不是 JSON');
+  final s = raw.substring(start);
+  try {
+    final v = jsonDecode(s);
+    if (v is Map<String, dynamic>) return v;
+  } catch (_) {}
+  final fixed = _repairJson(s);
+  if (fixed == null) throw const FormatException('模型回的 JSON 不完整，修不回来');
+  return fixed;
+}
+
+Map<String, dynamic>? _repairJson(String s) {
+  Map<String, dynamic>? tryDecode(String t) {
+    try {
+      final v = jsonDecode(t);
+      return v is Map<String, dynamic> ? v : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  final stack = <String>[];
+  var inStr = false, esc = false;
+  final cuts = <(int, String)>[]; // 截到这个位置，再补上这些收尾符号
+  String closers() => stack.reversed.map((c) => c == '{' ? '}' : ']').join();
+  for (var i = 0; i < s.length; i++) {
+    final c = s[i];
+    if (inStr) {
+      if (esc) {
+        esc = false;
+      } else if (c == r'\') {
+        esc = true;
+      } else if (c == '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (c == '"') {
+      inStr = true;
+    } else if (c == '{' || c == '[') {
+      stack.add(c);
+      cuts.add((i + 1, closers()));
+    } else if (c == '}' || c == ']') {
+      if (stack.isNotEmpty) stack.removeLast();
+      if (stack.isEmpty) return tryDecode(s.substring(0, i + 1)); // 后面跟着多余的话
+    } else if (c == ',') {
+      cuts.add((i, closers()));
+    }
+  }
+  // 先试着原地收尾，不行就一步步退到上一个完整的字段
+  final tries = [(s.length, '${inStr ? '"' : ''}${closers()}'), ...cuts.reversed.take(60)];
+  for (final (n, tail) in tries) {
+    final v = tryDecode(s.substring(0, n) + tail);
+    if (v != null && v.isNotEmpty) return v;
+  }
+  return null;
+}
+
 /// 发一轮对话，要求模型返回一个 JSON 对象。
 /// 消息的 content 可以是字符串，也可以是带图片的数组（看图时用）。
+/// 回复残缺时先修，修不了重试一次。
 Future<Map<String, dynamic>> chatJson(Settings cfg, String system, List<Map<String, dynamic>> messages, {String? model}) async {
+  Object? last;
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await _chatJsonOnce(cfg, system, messages, model);
+    } on FormatException catch (e) {
+      last = e;
+    }
+  }
+  throw Exception('模型两次都没回完整（${last is FormatException ? last.message : last}）');
+}
+
+Future<Map<String, dynamic>> _chatJsonOnce(Settings cfg, String system, List<Map<String, dynamic>> messages, String? model) async {
   final res = await http
       .post(Uri.parse(_join(cfg.llmBase, '/chat/completions')),
           headers: {'Authorization': 'Bearer ${cfg.llmKey}', 'Content-Type': 'application/json'},
@@ -70,11 +145,21 @@ Future<Map<String, dynamic>> chatJson(Settings cfg, String system, List<Map<Stri
       .timeout(const Duration(seconds: 90));
   final body = utf8.decode(res.bodyBytes);
   if (res.statusCode != 200) throw Exception('模型接口返回 ${res.statusCode}：${_short(body)}');
-  final content = jsonDecode(body)['choices']?[0]?['message']?['content'];
-  if (content is! String) throw Exception('模型返回里没有内容');
-  final out = jsonDecode(content);
-  if (out is! Map<String, dynamic>) throw Exception('模型返回的不是 JSON 对象');
-  return out;
+  final dynamic decoded;
+  try {
+    decoded = jsonDecode(body);
+  } catch (_) {
+    throw const FormatException('接口返回的数据不完整');
+  }
+  final choices = decoded is Map ? decoded['choices'] : null;
+  final choice = choices is List && choices.isNotEmpty ? choices.first : null;
+  final message = choice is Map ? choice['message'] : null;
+  final content = message is Map ? message['content'] : null;
+  if (content is! String || content.trim().isEmpty) {
+    final cut = choice is Map && choice['finish_reason'] == 'length';
+    throw FormatException(cut ? '模型没有回内容（输出长度用完了）' : '模型没有回内容');
+  }
+  return parseModelJson(content);
 }
 
 Future<String> transcribeFile(Settings cfg, File f) async {
@@ -115,6 +200,8 @@ behaviors 只记明确提到的身体动作和行为，没有就空数组。$_fa
 const _behaviorSpec =
     '"behaviors": [{"state": "当时的状态或心情，如 紧张、生气、思考、开心", "action": "具体的身体动作或行为，尽量用用户原话，一条只写一个动作", "category": "表情、手势、姿态、小动作、声音、习惯行为、应对方式 之一", "body_part": "涉及的身体部位，没有则 null", "trigger": "什么情况下会这样，没说则 null"}]';
 
+/// 树洞里回一句。这一步只管聊天，回得快、回得短；整理要素放到后台另做（extractPrompt），
+/// 这样每轮输出很小，不会因为一大段 JSON 回到一半断掉而聊不下去。
 String treeholePrompt(int followups) => '''你是"树洞"，用户的一个只负责倾听的朋友。用户会来讲今天遇到的事、吐槽、发泄。
 
 怎么回应：
@@ -122,28 +209,29 @@ String treeholePrompt(int followups) => '''你是"树洞"，用户的一个只�
 2. 像朋友在微信上聊天一样说话：口语，简短，一到三句，不用书面语，不用列表，不用"首先其次"。
 3. 用用户所用的语言回复。
 
-同时你要在后台整理这件事的四个要素：发生了什么、用户当时说了什么或做了什么、当时的心情、心里其实怎么想。
-- 要素只能来自用户说过的话。用户没说的填 null，不要推测，不要编。
-- 标了"（心里话，没说出口）"的消息是用户没有说出口的想法，归到 inner_thought。
+你还想弄清这件事的四个要素：发生了什么、他当时说了什么或做了什么、当时的心情、心里其实怎么想。
+- 标了"（心里话，没说出口）"的消息是用户没有说出口的想法。
 - 如果还有要素没说到，并且已补问次数小于 2，就在回复的最后顺口问一句，一次只问一个，口气要像朋友好奇，不要像做调查。例如"他原话怎么说的？""那你当时怎么回的？"
 - 补问时也可以问他当时身体上的反应，例如"你当时什么表情？""手上在干嘛？"，这同样算一次补问。
 - 已补问次数达到 2，或者用户明显不想多说，就不要再问，只回应情绪。
-- 另外留意用户提到的身体动作、表情、姿态和习惯行为，记到 behaviors 里；只记他明确说到的，没有就空数组。
 - 本次对话已补问次数：$followups。
+- 如果前面有一段"到目前为止整理出的要素"，那是更早的对话的摘要，里面有的就不要再问。
 
-安全：如果用户流露出想伤害自己或伤害别人的意思，把 crisis 设为 true，这时不要补问、不要采集，只表达关心，并建议他联系身边信得过的人或当地的紧急求助热线。
+安全：如果用户流露出想伤害自己或伤害别人的意思，把 crisis 设为 true，这时不要补问，只表达关心，并建议他联系身边信得过的人或当地的紧急求助热线。
 
-只输出一个 JSON 对象，不要输出别的：
-{"reply": "你对用户说的话", "asked_followup": 这次回复里有没有补问（布尔值）, $_episodeSpec, $_behaviorSpec, $_factSpec, $_labelSpec, "crisis": 布尔值}
-$_factRule
-其中 label 描述的是用户最新这条消息的语气。''';
+只输出一个 JSON 对象，不要输出别的，不要加代码围栏：
+{"reply": "你对用户说的话", "asked_followup": 这次回复里有没有补问（布尔值）, "crisis": 布尔值}''';
 
+/// 整理一段树洞对话的要素。对话很长时只给最近的部分，更早的内容靠"之前已整理出的内容"带着。
 String extractPrompt() => '''下面是用户在"树洞"里的一段倾诉（可能夹有 AI 的回应）。请整理这件事的要素。
 要素只能来自用户说过的话。用户没说的填 null，不要推测，不要编。
+标了"（心里话，没说出口）"的是用户没有说出口的想法，归到 inner_thought。
+如果给了"之前已整理出的内容"，在它的基础上补充和更新：里面已有的要素、行为、事实都要保留在输出里，除非用户后来改了口。
 只输出一个 JSON 对象：
-{$_episodeSpec, $_behaviorSpec, $_factSpec, "crisis": 用户是否流露出伤害自己或别人的意思（布尔值）}
+{$_episodeSpec, $_behaviorSpec, $_factSpec, $_labelSpec, "crisis": 用户是否流露出伤害自己或别人的意思（布尔值）}
 $_factRule
-behaviors 只记用户明确说到的身体动作、表情、姿态和习惯行为，没有就空数组。''';
+behaviors 只记用户明确说到的身体动作、表情、姿态和习惯行为，没有就空数组。
+label 描述的是用户最新这条消息的语气。''';
 
 /// 分身对话：让模型按档案扮演用户本人。profile 是从本机数据拼出来的人格档案，role 是对面这个人的身份。
 String twinPrompt(String profile, String role) => '''你要扮演一个真实的人，用他本人的方式在微信上回消息。下面是关于他的档案，全部来自他自己的原话和记录。

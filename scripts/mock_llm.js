@@ -3,9 +3,9 @@
 const http = require('http');
 const port = Number(process.argv[2] || 8790);
 
-const treehole = {
-  reply: '这也太气人了吧。他原话怎么说的？',
-  asked_followup: true,
+// 树洞聊天只回一句；要素由后台另一次请求整理（extract）
+const treehole = { reply: '这也太气人了吧。他原话怎么说的？', asked_followup: true, crisis: false };
+const extractFull = {
   episode: {
     what_happened: '被领导当众批评', what_i_said: null, feeling: '生气', inner_thought: null,
     people: [{ name: '王总', relation: '上司' }], setting: '周会', missing: ['what_i_said', 'inner_thought'],
@@ -21,7 +21,7 @@ const shot = {
   people: [], behaviors: [], facts: [{ category: '习惯作息', content: '他周末更想自己待着', about: null }],
 };
 const twin = { replies: ['行吧', '你说了算'], inner: '懒得争了' };
-const extract = { episode: Object.assign({}, treehole.episode, { feeling: '生气（补跑）' }), crisis: false };
+const extract = Object.assign({}, extractFull, { facts: [] });
 const classify = {
   reply: '这个很你，记住了。',
   behaviors: [{ state: '紧张', action: '抖腿', category: '小动作', body_part: '腿', trigger: null }],
@@ -48,8 +48,30 @@ http.createServer((req, res) => {
         res.statusCode = 400;
         return res.end('{"error":"no image"}');
       }
-      const out = sys.includes('聊天记录截图') ? shot : sys.includes('你要扮演一个真实的人') ? twin : sys.includes('树洞"，用户的') ? treehole : sys.includes('倾诉') ? extract : classify;
-      return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: JSON.stringify(out) } }] }));
+      let out = sys.includes('聊天记录截图') ? shot : sys.includes('你要扮演一个真实的人') ? twin : sys.includes('树洞"，用户的') ? treehole : sys.includes('倾诉') ? extract : classify;
+      // 测试用的暗号：检查上下文裁剪、残缺回复的修复
+      const said = typeof last === 'string' ? last : '';
+      if (said.includes('【条数】')) out = Object.assign({}, out, { reply: 'n=' + body.messages.length, asked_followup: false });
+      let content = JSON.stringify(out);
+      let finish = 'stop';
+      if (said.includes('【截断】')) {
+        content = JSON.stringify(out, null, 2);
+        content = content.slice(0, Math.floor(content.length * 0.7));
+        finish = 'length';
+      }
+      if (said.includes('【围栏】')) content = '好的，结果如下：\n```json\n' + content + '\n```';
+      if (said.includes('【直说】')) content = '我在听，你慢慢说。';
+      if (body.stream) {
+        // 内核走流式
+        res.setHeader('Content-Type', 'text/event-stream');
+        const cut = Math.ceil(content.length / 3);
+        for (let i = 0; i < content.length; i += cut) {
+          res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: content.slice(i, i + cut) }, finish_reason: null }] }) + '\n\n');
+        }
+        res.write('data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: finish }] }) + '\n\n');
+        return res.end('data: [DONE]\n\n');
+      }
+      return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: finish }] }));
     }
     res.statusCode = 404;
     res.end('{}');

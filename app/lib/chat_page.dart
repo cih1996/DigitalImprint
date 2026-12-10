@@ -216,6 +216,12 @@ class ChatPageState extends State<ChatPage> {
     if (res['asr_error'] != null) await _sys('语音转文字失败：${res['asr_error']}');
     if (res['reply'] != null) {
       await _ai(res['reply'] as String);
+      // 语气标注在后台整理，做完了再把 AI 预填的标注刷出来
+      if (audioId != null) {
+        engine.idle().then((_) {
+          if (mounted) _loadLabels(audioId);
+        });
+      }
     } else if (res['reason'] == 'llm_error') {
       await _sys('已记下，但 AI 这次没回应：${res['error']}');
     } else if (!_noLlmNoted) {
@@ -517,7 +523,7 @@ class ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _twinRole(String role) async {
-    await _setFlow({'type': 'twin', 'stage': 'chat', 'role': role, 'history': []});
+    await _setFlow({'type': 'twin', 'stage': 'chat', 'role': role, 'history': [], 'sid': newId()});
     await _sys('分身对话开始。对面是「你」，你现在是他的$role。这里说的话不会算作你本人的记录');
   }
 
@@ -530,7 +536,7 @@ class ChatPageState extends State<ChatPage> {
     setState(() => _typing = true);
     Json res;
     try {
-      res = await engine.twinReply(f['role'] as String, history);
+      res = await engine.twinReply(f['role'] as String, history, sessionId: f['sid'] as String?);
     } catch (e) {
       setState(() => _typing = false);
       await _sys('分身这次没回上来：$e');
@@ -584,6 +590,7 @@ class ChatPageState extends State<ChatPage> {
       if (history.isNotEmpty && (history.last as Map)['role'] == 'assistant') {
         history[history.length - 1] = {'role': 'assistant', 'content': text};
       }
+      await engine.twinCorrect(f['sid'] as String?, text);
     }
     await _setFlow(f);
     await _sys('记下了。这句会作为你的原话，分身以后照着学');
@@ -591,6 +598,7 @@ class ChatPageState extends State<ChatPage> {
 
   Future<void> _endTwin() async {
     await _setFlow(null);
+    await engine.twinEnd();
     final s = await store.evalScore();
     await _sys(s[0] == 0 ? '分身对话结束' : '分身对话结束。到目前为止你评过 ${s[0]} 句，其中 ${s[1]} 句像你');
   }

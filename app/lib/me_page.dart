@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'db.dart';
 import 'engine.dart';
+import 'kernel.dart';
 import 'llm.dart';
 import 'ui.dart';
 
@@ -105,7 +106,11 @@ class MePageState extends State<MePage> {
                     final v = await chatJson(cfg, '只输出 JSON 对象：{"ok": true}', [
                       {'role': 'user', 'content': '测试'}
                     ]);
-                    return v['ok'] == true ? '连接正常' : '接口通了，但返回内容不符合预期：$v';
+                    if (v['ok'] != true) return '接口通了，但返回内容不符合预期：$v';
+                    final kernel = Kernel.baseFor(cfg.llmBase) == null
+                        ? '这个接口地址内核接不了，对话改走直连'
+                        : (await Kernel.ready() ? Kernel.status : '${Kernel.status}，对话改走直连');
+                    return '连接正常。对话内核：$kernel';
                   })),
             ]),
           ]),

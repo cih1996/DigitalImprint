@@ -1,12 +1,15 @@
 // 核心逻辑测试：不需要模拟器，直接在电脑上跑。接假模型服务。
 //   node ../scripts/mock_llm.js 18790 &
 //   flutter test test/engine_test.dart
+// 带上内核再跑一遍（先 scripts/build_kernel.sh host）：
+//   DI_AK_LIB=$PWD/native/di_ak/target/release/libdi_ak.dylib flutter test test/engine_test.dart
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:digital_imprint/db.dart';
 import 'package:digital_imprint/engine.dart';
+import 'package:digital_imprint/kernel.dart';
 import 'package:digital_imprint/llm.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -24,6 +27,9 @@ void main() {
 
   setUpAll(() async {
     dir = Directory.systemTemp.createTempSync('di_test');
+    Kernel.libPath = Platform.environment['DI_AK_LIB']; // 没给就走不带内核的那条路
+    // ignore: avoid_print
+    print('对话内核：${await Kernel.ready() ? Kernel.status : '没带，走直连'}');
     store = Store();
     await store.open(dir: dir);
     cfg = Settings(store);
@@ -50,11 +56,54 @@ void main() {
     useMock();
     final r = await eng.treehole(text: '今天被王总当众说了一顿');
     expect(r['reply'], '这也太气人了吧。他原话怎么说的？');
+    await eng.idle(); // 要素在后台整理
+    final ep = (await store.getEpisode(r['session_id'] as String))!['data'] as Map;
+    expect(ep['what_happened'], '被领导当众批评');
+    expect(ep['followups'], 1);
+    expect((await store.openJobs()).where((j) => j['entry_id'] == r['entry_id']), isEmpty);
     expect((await store.behaviors()).map((b) => '${b['state']}:${b['action']}'), contains('生气:攥紧拳头'));
     expect((await store.people()).map((p) => p['name']), contains('王总'));
     final re = await eng.reprocess(); // 第一条当时没配 AI，现在补上
     expect(re[1], 0);
     expect(re[2], 0);
+  });
+
+  test('模型回复残缺：包了围栏、回到一半断掉，都能取出内容', () {
+    expect(parseModelJson('好的：\n```json\n{"reply": "嗯", "n": 1}\n```')['reply'], '嗯');
+    final cut = parseModelJson('{\n  "reply": "这也太气人了",\n  "asked_followup": true,\n  "episode": {\n    "what_h');
+    expect(cut['reply'], '这也太气人了');
+    expect(cut['asked_followup'], true);
+    expect(parseModelJson('{"replies": ["行吧", "你说了')['replies'], ['行吧', '你说了']);
+    expect(() => parseModelJson('我不知道'), throwsFormatException);
+  });
+
+  test('树洞：模型回到一半断了、包了围栏、没按格式回，都能聊下去', () async {
+    for (final t in ['【截断】今天好累', '【围栏】今天好累', if (Kernel.libPath != null) '【直说】今天好累']) {
+      final r = await eng.treehole(text: t);
+      expect(r['reply'], isNotNull, reason: '$t → ${r['error']}');
+    }
+    await eng.idle();
+  });
+
+  test('长对话：发给模型的只有最近几轮，更早的靠摘要带着', () async {
+    String? sid;
+    var n = 0;
+    for (var i = 0; i < 14; i++) {
+      final r = await eng.treehole(sessionId: sid, text: '【条数】第 $i 句');
+      sid = r['session_id'] as String;
+      expect(r['reply'], startsWith('n='), reason: '${r['error']}');
+      n = int.parse((r['reply'] as String).substring(2));
+    }
+    await eng.idle();
+    expect((await store.sessionEntries(sid!)).length, 28); // 记录一条不少
+    expect(n, lessThanOrEqualTo(19)); // 28 条往来里只发了最近的一部分（外加提示词和摘要）
+    if (Kernel.libPath != null) {
+      expect(eng.lastContext![0], lessThan(eng.lastContext![1]));
+      expect(Directory('${dir.path}/kernel/sessions/th_$sid').existsSync(), true);
+      // 删掉其中一条记录，内核里这段对话的上下文也跟着删
+      await store.deleteEntry((await store.sessionEntries(sid)).first['id'] as String);
+      expect(Directory('${dir.path}/kernel/sessions/th_$sid').existsSync(), false);
+    }
   });
 
   test('心里话进 thought_text', () async {
@@ -100,6 +149,20 @@ void main() {
     ]);
     expect(r['replies'], ['行吧', '你说了算']);
     expect(r['inner'], '懒得争了');
+    await eng.twinCorrect(null, '吃啥 我请');
+    final r2 = await eng.twinReply('朋友', [
+      {'role': 'user', 'content': '周末出来吃饭不'},
+      {'role': 'assistant', 'content': '吃啥 我请'},
+      {'role': 'user', 'content': '那就周六'},
+    ]);
+    expect(r2['replies'], ['行吧', '你说了算']);
+    if (Kernel.libPath != null) {
+      final log = File('${dir.path}/kernel/sessions/tw_default/messages.jsonl').readAsStringSync();
+      expect(log, contains('吃啥 我请'));
+      expect(log, isNot(contains('test-key'))); // 密钥不落到内核的文件里
+    }
+    await eng.twinEnd();
+    expect(Directory('${dir.path}/kernel/sessions/tw_default').existsSync(), false);
     final ev = await store.addEval(role: '朋友', incoming: '周末出来吃饭不', reply: '行吧\n你说了算', inner: '懒得争了');
     final ev2 = await store.addEval(role: '朋友', incoming: '那就周六', reply: '行吧');
     await store.rateEval(ev, false, correction: '吃啥 我请');
