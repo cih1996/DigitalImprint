@@ -14,7 +14,7 @@ const dims = {
   'A': '表达习惯', 'B': '对不同的人', 'C': '嘴上和心里', 'D': '做决定',
   'E': '情绪', 'F': '价值和取舍', 'G': '经历和故事', 'H': '状态和声音', 'I': '行为和肢体',
 };
-const modeNames = {'treehole': '树洞', 'daily': '每日一问', 'behavior': '行为', 'dubbing': '配音', 'variant': '多种语气'};
+const modeNames = {'treehole': '树洞', 'daily': '每日一问', 'behavior': '行为', 'dubbing': '配音', 'variant': '多种语气', 'screenshot': '截图', 'correction': '纠正分身'};
 
 class Clip {
   Clip(this.audioId, [this.label]);
@@ -104,6 +104,7 @@ class Engine {
       await store.upsertEpisode(sid, ep, cfg.llmModel);
       await store.touchPeople(ep['people']);
       await store.replaceBehaviors(sid, v['behaviors'], cfg.llmModel);
+      await store.replaceFacts(sid, v['facts'], cfg.llmModel);
       if (audioId != null && v['label'] is Map) {
         await store.addLabel(audioId, 'ai', false, v['label'] as Map, model: cfg.llmModel);
         out['ai_label'] = v['label'];
@@ -187,6 +188,23 @@ class Engine {
     return {'entry_id': eid, 'reply': reply};
   }
 
+  // ---------- 截图 ----------
+
+  /// 存一组截图和当时的内心想法。只落盘，不等分析；分析由调用方另外触发 processJob。
+  Future<String> saveShot(List<String> imageIds, String? thought) async {
+    final eid = await store.insertEntry(
+      mode: 'screenshot',
+      thoughtText: thought == null || thought.trim().isEmpty ? null : thought.trim(),
+      inputType: 'image',
+      meta: {'image_ids': imageIds},
+    );
+    for (final id in imageIds) {
+      await store.attachImage(id, eid);
+    }
+    await store.setJob(eid, 'pending');
+    return eid;
+  }
+
   // ---------- 后台分析 ----------
 
   /// 分析一条记录：补转写，然后分类（答题）或提取要素（树洞）。
@@ -215,6 +233,40 @@ class Engine {
     if (!cfg.hasLlm) return null;
     final mode = e['mode'] as String;
     String? reply;
+    if (mode == 'screenshot') {
+      // 把截图和他补充的想法一起发给能看图的模型
+      final ids = ((e['meta'] as Map?)?['image_ids'] as List? ?? const []).cast<String>();
+      final parts = <Map<String, dynamic>>[
+        {'type': 'text', 'text': '他补充的内心想法：${e['thought_text'] ?? '（没有补充）'}'}
+      ];
+      for (final id in ids) {
+        final im = await store.getImage(id);
+        if (im == null) continue;
+        final f = store.imageFile(im);
+        if (!await f.exists()) continue;
+        final mime = f.path.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+        parts.add({
+          'type': 'image_url',
+          'image_url': {'url': 'data:$mime;base64,${base64Encode(await f.readAsBytes())}'}
+        });
+      }
+      if (parts.length == 1) {
+        await store.setJob(entryId, 'done', '截图文件已不存在');
+        return null;
+      }
+      final model = cfg.visionModelOrDefault;
+      final v = await chatJson(cfg, screenshotPrompt(), [
+        {'role': 'user', 'content': parts}
+      ], model: model);
+      final r = (v.remove('reply') ?? '').toString().trim();
+      await store.upsertTags(entryId, v, model);
+      final cp = v['counterpart'];
+      await store.touchPeople([if (cp is Map && cp['name'] != null) cp, ...(v['people'] as List? ?? const [])]);
+      await store.replaceBehaviors(entryId, v['behaviors'], model);
+      await store.replaceFacts(entryId, v['facts'], model);
+      await store.setJob(entryId, 'done');
+      return r.isEmpty ? null : r;
+    }
     if (mode == 'treehole') {
       final sid = e['session_id'] as String?;
       if (sid == null) return null;
@@ -234,6 +286,7 @@ class Engine {
       await store.upsertEpisode(sid, ep, cfg.llmModel);
       await store.touchPeople(ep['people']);
       await store.replaceBehaviors(sid, v['behaviors'] ?? ep['behaviors'], cfg.llmModel);
+      await store.replaceFacts(sid, v['facts'], cfg.llmModel);
     } else {
       final said = e['said_text'] as String? ?? (transcripts.isEmpty ? null : transcripts.join('\n'));
       if (said == null && e['thought_text'] == null) return null; // 只有音频且没有转写
@@ -248,6 +301,7 @@ class Engine {
       await store.upsertTags(entryId, v, cfg.llmModel);
       await store.touchPeople(v['people']);
       await store.replaceBehaviors(entryId, v['behaviors'], cfg.llmModel, defaultState: state);
+      await store.replaceFacts(entryId, v['facts'], cfg.llmModel);
       // 多种语气的每段语气不同，文字分不出来，不做 AI 预填
       if (mode != 'variant' && v['label'] is Map) {
         for (final aid in audioIds) {
@@ -293,11 +347,101 @@ class Engine {
     return out;
   }
 
+  // ---------- 分身：用采集到的数据扮演本人 ----------
+
+  /// 把本机数据拼成一份人格档案（纯文字），给模型扮演用。控制在几千字以内。
+  Future<String> personaProfile() async {
+    String cut(Object? s, [int n = 140]) {
+      final t = (s ?? '').toString().replaceAll('\n', ' ').trim();
+      return t.length > n ? '${t.substring(0, n)}…' : t;
+    }
+
+    final b = StringBuffer();
+    final counts = await tagCounts();
+    List<String> top(String k, int n) =>
+        ((counts[k] ?? {}).entries.toList()..sort((x, y) => y.value.compareTo(x.value))).take(n).map((e) => e.key).toList();
+    final phrases = top('phrases', 25);
+    if (phrases.isNotEmpty) b.writeln('【口头禅和习惯用语】${phrases.join('、')}');
+    final emotions = top('emotions', 10);
+    if (emotions.isNotEmpty) b.writeln('【常有的情绪】${emotions.join('、')}');
+
+    final entries = await store.entries(limit: 120);
+    final said = <String>[], inner = <String>[], fixes = <String>[];
+    for (final e in entries) {
+      final s = e['said_text'], t = e['thought_text'], q = e['prompt_text'];
+      if (e['mode'] == 'behavior') continue;
+      if (e['mode'] == 'correction' && s != null) {
+        final who = e['meta'] is Map ? (e['meta'] as Map)['addressee'] : null;
+        fixes.add('- ${who ?? '别人'}说：「${cut(q, 80)}」 他回：「${cut(s)}」');
+      } else if (s != null && t != null) {
+        inner.add('- ${q == null ? '' : '（${cut(q, 50)}）'}嘴上说：「${cut(s)}」 心里想：「${cut(t)}」');
+      } else if (s != null) {
+        said.add('- ${q == null ? '' : '（${cut(q, 50)}）'}「${cut(s)}」');
+      } else if (t != null) {
+        inner.add('- 没说出口的想法：「${cut(t)}」');
+      }
+    }
+    if (fixes.isNotEmpty) b.writeln('【他亲自示范过的回复（最可信）】\n${fixes.take(30).join('\n')}');
+    if (said.isNotEmpty) b.writeln('【他的原话】\n${said.take(45).join('\n')}');
+    if (inner.isNotEmpty) b.writeln('【嘴上和心里】\n${inner.take(25).join('\n')}');
+
+    final allTags = await store.allTags();
+    final shotLines = <String>[];
+    for (final t in allTags.reversed) {
+      final d = t['data'];
+      if (d is! Map || d['my_lines'] is! List) continue;
+      final cp = d['counterpart'] is Map ? d['counterpart'] as Map : const {};
+      final who = cp['relation'] ?? cp['name'] ?? '别人';
+      for (final l in (d['my_lines'] as List).take(8)) {
+        shotLines.add('- 对$who说：「${cut(l)}」');
+      }
+    }
+    if (shotLines.isNotEmpty) b.writeln('【他在真实聊天里发的消息（最可信）】\n${shotLines.take(60).join('\n')}');
+    final facts = await store.facts();
+    if (facts.isNotEmpty) {
+      b.writeln('【关于他的事实】\n${facts.take(50).map((x) => '- （${x['category'] ?? '其他'}）${x['content']}').join('\n')}');
+    }
+
+    final gaps = <String>[
+      for (final t in allTags)
+        if (t['data'] is Map && (t['data'] as Map)['gap'] is String) (t['data'] as Map)['gap'] as String
+    ];
+    if (gaps.isNotEmpty) b.writeln('【说和想的差别】\n${gaps.reversed.take(10).map((g) => '- $g').join('\n')}');
+
+    final beh = await store.behaviors();
+    if (beh.isNotEmpty) {
+      b.writeln('【行为和肢体习惯】\n${beh.take(30).map((x) => '- ${x['state'] ?? ''}时：${x['action']}').join('\n')}');
+    }
+    final eps = (await store.episodes()).where((e) => e['data'] is Map).take(8).map((e) {
+      final d = e['data'] as Map;
+      return '- ${cut(d['what_happened'], 80)}；心情：${cut(d['feeling'], 30)}；心里：${cut(d['inner_thought'], 60)}';
+    }).toList();
+    if (eps.isNotEmpty) b.writeln('【最近遇到的事】\n${eps.join('\n')}');
+    final people = await store.people();
+    if (people.isNotEmpty) {
+      b.writeln('【他生活里的人】${people.take(15).map((x) => '${x['name']}${x['relation'] != null ? '（${x['relation']}）' : ''}').join('、')}');
+    }
+    return b.isEmpty ? '（还没有任何记录）' : b.toString();
+  }
+
+  /// 以用户本人的口气回一条消息。history 是这次分身对话到目前为止的往来（user = 对面的人，assistant = 分身）。
+  /// 返回 replies（一条或连发的几条）和 inner（心里话）。
+  Future<Json> twinReply(String role, List<Map<String, String>> history) async {
+    final v = await chatJson(cfg, twinPrompt(await personaProfile(), role), history);
+    final replies = [
+      for (final r in (v['replies'] as List? ?? const []))
+        if (r.toString().trim().isNotEmpty) r.toString().trim()
+    ];
+    if (replies.isEmpty) throw Exception('模型返回里没有回复');
+    final inner = v['inner']?.toString().trim();
+    return {'replies': replies, 'inner': inner == null || inner.isEmpty || inner == 'null' ? null : inner};
+  }
+
   // ---------- 导出 ----------
 
   /// 导出全部数据为一个压缩包：纯文本 JSONL 加音频原件。密钥不在其中。
-  Future<File> export() async {
-    final tmp = await getTemporaryDirectory();
+  Future<File> export({Directory? tmpDir}) async {
+    final tmp = tmpDir ?? await getTemporaryDirectory();
     final stamp = DateTime.now().toIso8601String().substring(0, 19).replaceAll(RegExp(r'[-:T]'), '');
     final path = p.join(tmp.path, 'imprint-export-$stamp.zip');
     final enc = ZipFileEncoder()..create(path);
@@ -320,10 +464,22 @@ class Engine {
     await addTable('tags.jsonl', await store.dump('tags', 'entry_id'));
     await addTable('people.jsonl', await store.dump('people', 'name'));
     await addTable('behaviors.jsonl', await store.dump('behaviors', 'id'));
+    await addTable('evals.jsonl', await store.dump('evals', 'id'));
+    await addTable('facts.jsonl', await store.dump('facts', 'id'));
+    final images = await store.dump('images', 'id');
+    await addTable('images.jsonl', images);
     await addTable('consents.jsonl', await store.dump('consents', 'id'));
     await addTable('question_log.jsonl', await store.dump('question_log', 'id'));
     await addTable('questions.jsonl', questions);
     final missing = <String>[];
+    for (final im in images) {
+      final f = store.imageFile(im);
+      if (await f.exists()) {
+        await enc.addFile(f, im['path'] as String);
+      } else {
+        missing.add(im['path'] as String);
+      }
+    }
     for (final a in audio) {
       final f = store.audioFile(a);
       if (await f.exists()) {
@@ -340,7 +496,7 @@ class Engine {
           'app': 'ios',
           'app_version': appVersion,
           'counts': counts,
-          'missing_audio_files': missing,
+          'missing_files': missing,
         }));
     addText('README.md', _exportReadme);
     await enc.close();
@@ -354,7 +510,7 @@ const _exportReadme = '''# 数字印记导出包
 
 - entries.jsonl      原始记录。role=user 是本人说的，role=assistant 是 AI 的回复。
                      said_text 是说出口的话，thought_text 是心里想的，prompt_text 是当时的题目。
-                     mode: treehole 树洞 / daily 每日一问 / behavior 行为描述 / dubbing 文字配音 / variant 同句多种语气。
+                     mode: treehole 树洞 / daily 每日一问 / behavior 行为描述 / screenshot 聊天截图加内心想法 / correction 纠正分身时的示范回复 / dubbing 文字配音 / variant 同句多种语气。
 - audio.jsonl        音频元数据，path 指向本包内的音频原件，transcript 是转写。
 - voice_labels.jsonl 语音标注。source=ai 是模型预填，source=user 是本人确认或填写。
                      label 内含 mood 心情、intensity 强度、addressee 对象、context 场合、
@@ -362,10 +518,16 @@ const _exportReadme = '''# 数字印记导出包
 - episodes.jsonl     从树洞对话里提取的一件事：发生了什么、说了什么、心情、心里想法。模型生成，可重算。
 - tags.jsonl         每条记录的分类标签（维度、情绪、主题、口头禅、嘴上和心里的差别）。模型生成，可重算。
 - people.jsonl       提到过的人。
+- facts.jsonl        档案：关于本人的一条条事实（基本信息、喜好、习惯、观点、关系、技能、目标等）。模型生成，可重算。
+- images.jsonl       截图元数据，path 指向本包内的图片。对应 entries.jsonl 里 mode=screenshot 的记录（meta.image_ids），
+                     thought_text 是本人给截图配的内心想法；模型从图里读出的对话在 tags.jsonl（messages、my_lines）。
+- evals.jsonl        分身测试：AI 扮演本人回的话（reply）、本人评价（liked：1 像 / 0 不像）、本人的改写（correction）。
+                     本人的改写同时作为原话存在 entries.jsonl 里，mode=correction。
 - behaviors.jsonl    行为印记：某种状态（state）下的动作（action），含类别、身体部位、触发情境。模型生成，可重算。
                      用户亲口描述的原话在 entries.jsonl 里 mode=behavior 的记录中，meta.state 是他选的状态。
 - consents.jsonl     同意开关的变更历史。
 - question_log.jsonl 答题和跳过记录。
 - questions.jsonl    题库。
 - audio/             音频原件，未做降噪等处理。
+- images/            截图原件。
 ''';

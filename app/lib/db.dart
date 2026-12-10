@@ -66,7 +66,24 @@ const _ddl = [
     text TEXT, audio_id TEXT, meta TEXT)''',
   'CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT)',
   _behaviorsDdl,
+  _evalsDdl,
+  _factsDdl,
+  _imagesDdl,
 ];
+
+// 档案：关于这个人的一条条事实（基本信息、喜好、习惯、观点、关系、技能、目标等）。模型提取，可重算。
+const _factsDdl = '''CREATE TABLE facts(
+    id TEXT PRIMARY KEY, source_id TEXT NOT NULL, created_at TEXT NOT NULL, category TEXT, content TEXT NOT NULL,
+    about TEXT, model TEXT)''';
+
+// 截图原件（聊天记录截图等）。文件在 images/年/月/ 下，这里只存路径。
+const _imagesDdl = '''CREATE TABLE images(
+    id TEXT PRIMARY KEY, created_at TEXT NOT NULL, entry_id TEXT, path TEXT NOT NULL, bytes INTEGER)''';
+
+// 分身测试：AI 扮演本人回的每一句，以及本人的评价（像不像）和改写。
+const _evalsDdl = '''CREATE TABLE evals(
+    id TEXT PRIMARY KEY, created_at TEXT NOT NULL, role TEXT, incoming TEXT NOT NULL, reply TEXT NOT NULL, inner TEXT,
+    liked INTEGER, correction TEXT, model TEXT)''';
 
 // 行为印记：某种状态下的动作、表情、姿态、习惯。由模型从原话里提取，可重算。
 // source_id 是来源记录的编号（树洞里是整段对话的编号）。
@@ -93,11 +110,12 @@ class Store {
   late Database db;
   late Directory root;
 
-  Future<void> open() async {
-    root = await getApplicationDocumentsDirectory();
+  /// dir 只在测试里传，用来把数据放到临时目录。
+  Future<void> open({Directory? dir}) async {
+    root = dir ?? await getApplicationDocumentsDirectory();
     db = await openDatabase(
       p.join(root.path, 'imprint.db'),
-      version: 2,
+      version: 4,
       onCreate: (d, v) async {
         for (final s in _ddl) {
           await d.execute(s);
@@ -107,6 +125,11 @@ class Store {
         if (from < 2) {
           await d.execute('ALTER TABLE entries ADD COLUMN meta TEXT');
           await d.execute(_behaviorsDdl);
+        }
+        if (from < 3) await d.execute(_evalsDdl);
+        if (from < 4) {
+          await d.execute(_factsDdl);
+          await d.execute(_imagesDdl);
         }
       },
     );
@@ -293,6 +316,12 @@ class Store {
     await db.delete('tags', where: 'entry_id=?', whereArgs: [id]);
     await db.delete('jobs', where: 'entry_id=?', whereArgs: [id]);
     await db.delete('behaviors', where: 'source_id=?', whereArgs: [id]);
+    await db.delete('facts', where: 'source_id=?', whereArgs: [id]);
+    for (final im in await _q('SELECT * FROM images WHERE entry_id=?', [id])) {
+      final f = imageFile(im);
+      if (await f.exists()) await f.delete();
+    }
+    await db.delete('images', where: 'entry_id=?', whereArgs: [id]);
     await db.delete('question_log', where: 'entry_id=?', whereArgs: [id]);
     await db.rawDelete("DELETE FROM chat WHERE json_extract(meta,'\$.entry_id')=?", [id]);
   }
@@ -382,6 +411,80 @@ class Store {
 
   Future<List<Json>> behaviors() => _q('SELECT * FROM behaviors ORDER BY id DESC');
 
+  // ---------- 档案 ----------
+
+  /// 用新的提取结果替换某个来源下的档案条目。list 是 [{category, content, about}]。
+  Future<void> replaceFacts(String sourceId, dynamic list, String model) async {
+    if (list is! List) return;
+    await db.delete('facts', where: 'source_id=?', whereArgs: [sourceId]);
+    for (final x in list) {
+      if (x is! Map) continue;
+      final content = (x['content'] ?? '').toString().trim();
+      if (content.isEmpty) continue;
+      final about = x['about']?.toString().trim();
+      await db.insert('facts', {
+        'id': newId(),
+        'source_id': sourceId,
+        'created_at': nowIso(),
+        'category': x['category']?.toString(),
+        'content': content,
+        'about': about == null || about.isEmpty || about == 'null' ? null : about,
+        'model': model,
+      });
+    }
+  }
+
+  Future<List<Json>> facts() => _q('SELECT * FROM facts ORDER BY id DESC');
+
+  // ---------- 截图 ----------
+
+  /// 把选好的图片收进档案：images/年/月/编号.jpg。
+  Future<String> saveImage(File src) async {
+    final id = newId();
+    final now = DateTime.now().toUtc();
+    final ext = p.extension(src.path).isEmpty ? '.jpg' : p.extension(src.path).toLowerCase();
+    final rel = 'images/${now.year}/${now.month.toString().padLeft(2, '0')}/$id$ext';
+    final dest = File(p.join(root.path, rel));
+    await dest.parent.create(recursive: true);
+    await src.copy(dest.path);
+    await db.insert('images', {'id': id, 'created_at': nowIso(), 'path': rel, 'bytes': await dest.length()});
+    return id;
+  }
+
+  Future<Json?> getImage(String id) async {
+    final r = await _q('SELECT * FROM images WHERE id=?', [id]);
+    return r.isEmpty ? null : r.first;
+  }
+
+  File imageFile(Json im) => File(p.join(root.path, im['path'] as String));
+
+  Future<void> attachImage(String imageId, String entryId) =>
+      db.update('images', {'entry_id': entryId}, where: 'id=?', whereArgs: [imageId]);
+
+  // ---------- 分身测试 ----------
+
+  Future<String> addEval({required String role, required String incoming, required String reply, String? inner, String? model}) async {
+    final id = newId();
+    await db.insert('evals',
+        {'id': id, 'created_at': nowIso(), 'role': role, 'incoming': incoming, 'reply': reply, 'inner': inner, 'model': model});
+    return id;
+  }
+
+  Future<Json?> getEval(String id) async {
+    final r = await _q('SELECT * FROM evals WHERE id=?', [id]);
+    return r.isEmpty ? null : r.first;
+  }
+
+  Future<void> rateEval(String id, bool liked, {String? correction}) => db.update(
+      'evals', {'liked': liked ? 1 : 0, if (correction != null) 'correction': correction},
+      where: 'id=?', whereArgs: [id]);
+
+  /// [评过的条数, 其中像我的条数]
+  Future<List<int>> evalScore() async {
+    final r = (await _q('SELECT COUNT(liked) AS n, COALESCE(SUM(liked),0) AS y FROM evals')).first;
+    return [r['n'] as int, r['y'] as int];
+  }
+
   Future<void> setJob(String entryId, String status, [String? error]) => db.insert(
       'jobs', {'entry_id': entryId, 'status': status, 'error': error, 'updated_at': nowIso()},
       conflictAlgorithm: ConflictAlgorithm.replace);
@@ -459,12 +562,14 @@ class Store {
 
   Future<void> wipeAll() async {
     for (final t in [
-      'entries', 'audio', 'voice_labels', 'consents', 'question_log', 'episodes', 'tags', 'people', 'jobs', 'chat', 'behaviors'
+      'entries', 'audio', 'voice_labels', 'consents', 'question_log', 'episodes', 'tags', 'people', 'jobs', 'chat', 'behaviors', 'evals', 'facts', 'images'
     ]) {
       await db.delete(t);
     }
     await db.delete('kv', where: "k IN ('flow','sid','auto_day')");
-    final d = Directory(p.join(root.path, 'audio'));
-    if (await d.exists()) await d.delete(recursive: true);
+    for (final name in ['audio', 'images']) {
+      final d = Directory(p.join(root.path, name));
+      if (await d.exists()) await d.delete(recursive: true);
+    }
   }
 }

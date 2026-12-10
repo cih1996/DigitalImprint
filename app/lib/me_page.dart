@@ -25,6 +25,7 @@ class MePageState extends State<MePage> {
   late final _asrBase = TextEditingController(text: cfg.asrBase);
   late final _asrModel = TextEditingController(text: cfg.asrModel);
   late final _asrKey = TextEditingController(text: cfg.asrKey);
+  late final _vision = TextEditingController(text: cfg.visionModel);
   Map<String, bool> _consents = {};
   int _openJobs = 0;
   bool _busy = false;
@@ -53,7 +54,8 @@ class MePageState extends State<MePage> {
       ..llmKey = _llmKey.text.trim()
       ..asrBase = _asrBase.text.trim()
       ..asrModel = _asrModel.text.trim()
-      ..asrKey = _asrKey.text.trim();
+      ..asrKey = _asrKey.text.trim()
+      ..visionModel = _vision.text.trim();
     await cfg.save();
     widget.onChanged();
   }
@@ -91,6 +93,7 @@ class MePageState extends State<MePage> {
             _field('接口地址', _llmBase, hint: 'https://api.deepseek.com'),
             _field('模型', _llmModel, hint: 'deepseek-chat'),
             _field('密钥', _llmKey, hint: 'sk-…', secret: true),
+            _field('看图模型', _vision, hint: '读截图用；留空则用上面的模型'),
             _buttons([
               ('保存', () => _run(() async {
                     await _save();

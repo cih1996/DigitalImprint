@@ -1,5 +1,6 @@
 // 「印记」页：查看采集到的全部元信息（标签、口头禅、事件、人物、语音语气），以及导出。
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
@@ -22,10 +23,11 @@ class ImprintPageState extends State<ImprintPage> {
 
   Json? _stats;
   Map<String, Map<String, int>> _counts = {};
-  List<Json> _people = [], _episodes = [], _entries = [], _behaviors = [], _behaviorEntries = [];
+  List<Json> _people = [], _episodes = [], _entries = [], _behaviors = [], _behaviorEntries = [], _facts = [];
   Map<String, Map> _tags = {};
   String? _mode;
   bool _exporting = false, _more = true;
+  List<int> _score = [0, 0];
 
   @override
   void initState() {
@@ -52,6 +54,8 @@ class ImprintPageState extends State<ImprintPage> {
     final tags = {for (final t in await store.allTags()) if (t['data'] is Map) t['entry_id'] as String: t['data'] as Map};
     final entries = await store.entries(mode: _mode, limit: 50);
     final behaviors = await store.behaviors();
+    final score = await store.evalScore();
+    final facts = await store.facts();
     final behaviorEntries = await store.entries(mode: 'behavior', limit: 300);
     if (!mounted) return;
     setState(() {
@@ -62,6 +66,8 @@ class ImprintPageState extends State<ImprintPage> {
       _tags = tags;
       _entries = entries;
       _behaviors = behaviors;
+      _score = score;
+      _facts = facts;
       _behaviorEntries = behaviorEntries;
       _more = entries.length == 50;
     });
@@ -94,7 +100,7 @@ class ImprintPageState extends State<ImprintPage> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 5,
+      length: 6,
       child: Scaffold(
         backgroundColor: kBg,
         appBar: AppBar(
@@ -113,10 +119,13 @@ class ImprintPageState extends State<ImprintPage> {
             unselectedLabelColor: Color(0xFF666666),
             indicatorColor: kGreenDk,
             indicatorSize: TabBarIndicatorSize.label,
+            isScrollable: true,
+            tabAlignment: TabAlignment.center,
             dividerColor: Color(0xFFE0E0E0),
             tabs: [
               Tab(text: '概览', height: 38),
               Tab(text: '记录', height: 38),
+              Tab(text: '档案', height: 38),
               Tab(text: '行为', height: 38),
               Tab(text: '事件', height: 38),
               Tab(text: '语音', height: 38),
@@ -125,7 +134,7 @@ class ImprintPageState extends State<ImprintPage> {
         ),
         body: _stats == null
             ? const Center(child: CircularProgressIndicator())
-            : TabBarView(children: [_overview(), _records(), _behaviorView(), _episodesView(), _voice()]),
+            : TabBarView(children: [_overview(), _records(), _factsView(), _behaviorView(), _episodesView(), _voice()]),
       ),
     );
   }
@@ -203,6 +212,17 @@ class ImprintPageState extends State<ImprintPage> {
           if (gaps.isEmpty) _empty('还没有。回答情境题时说出心里话，AI 会记下两者的差别。'),
           for (final g in gaps.reversed.take(12))
             Padding(padding: const EdgeInsets.only(bottom: 6), child: Text('· $g', style: const TextStyle(fontSize: 14.5, height: 1.5))),
+        ]),
+        _card('分身像不像你', [
+          _score[0] == 0
+              ? _empty('还没测过。在对话里点「+」→「和分身聊」，让 AI 扮演你回话，你来评像不像。')
+              : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('${(_score[1] * 100 / _score[0]).round()}%', style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w600, color: Color(0xFF5C4BB0))),
+                  _empty('你评过 ${_score[0]} 句，其中 ${_score[1]} 句像你。数据越多应该越高；一直不涨，说明采的方式要调。'),
+                ]),
+        ]),
+        _card('档案', [
+          _facts.isEmpty ? _empty('还没有。') : _empty('整理出 ${_facts.length} 条关于你的事实，详见「档案」分页。'),
         ]),
         _card('行为和肢体', [
           _behaviors.isEmpty && _behaviorEntries.isEmpty
@@ -319,6 +339,28 @@ class ImprintPageState extends State<ImprintPage> {
               ])),
         if (e['prompt_text'] != null)
           Padding(padding: const EdgeInsets.only(top: 7), child: Text('问：${e['prompt_text']}', style: const TextStyle(fontSize: 13, color: kSub, height: 1.45))),
+        if (e['meta'] is Map && (e['meta'] as Map)['image_ids'] is List)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final id in ((e['meta'] as Map)['image_ids'] as List).cast<String>())
+                FutureBuilder<Json?>(
+                  future: store.getImage(id),
+                  builder: (_, snap) => snap.data == null
+                      ? const SizedBox(width: 64, height: 110)
+                      : ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: Image.file(File(store.imageFile(snap.data!).path), width: 64, height: 110, fit: BoxFit.cover, cacheWidth: 200)),
+                ),
+            ]),
+          ),
+        if (tags?['counterpart'] is Map && (tags!['counterpart'] as Map)['name'] != null)
+          Padding(
+              padding: const EdgeInsets.only(top: 7),
+              child: Text('和 ${(tags['counterpart'] as Map)['name']}${(tags['counterpart'] as Map)['relation'] != null ? '（${(tags['counterpart'] as Map)['relation']}）' : ''} 的对话：${tags['summary'] ?? ''}',
+                  style: const TextStyle(fontSize: 13, color: kSub, height: 1.45))),
+        for (final l in (tags?['my_lines'] as List? ?? const []).take(6))
+          Padding(padding: const EdgeInsets.only(top: 4), child: Text('我说：$l', style: const TextStyle(fontSize: 15, height: 1.45))),
         if (e['said_text'] != null)
           Padding(padding: const EdgeInsets.only(top: 6), child: Text('${e['said_text']}', style: const TextStyle(fontSize: 15.5, height: 1.5))),
         if (e['thought_text'] != null)
@@ -405,6 +447,32 @@ class ImprintPageState extends State<ImprintPage> {
         ),
       ),
     );
+  }
+
+  // ---------- 档案 ----------
+
+  /// 关于这个人的一条条事实，按类别分组。
+  Widget _factsView() {
+    if (_facts.isEmpty) {
+      return Center(
+          child: Padding(
+              padding: const EdgeInsets.all(30),
+              child: _empty('还没有。AI 会从你的聊天截图、吐槽和回答里，整理出关于你的事实：基本信息、喜好和厌恶、习惯作息、观点立场、和谁是什么关系、会什么、想要什么。\n\n需要先在「我的」里配置 AI。')));
+    }
+    const order = ['基本信息', '关系', '喜好', '厌恶', '习惯作息', '观点立场', '技能知识', '目标计划', '健康', '消费'];
+    final groups = <String, List<Json>>{};
+    for (final f in _facts) {
+      groups.putIfAbsent((f['category'] as String?) ?? '其他', () => []).add(f);
+    }
+    final keys = [...order.where(groups.containsKey), ...groups.keys.where((k) => !order.contains(k))];
+    return ListView(padding: const EdgeInsets.only(bottom: 20), children: [
+      for (final k in keys)
+        _card('$k（${groups[k]!.length}）', [
+          for (final f in groups[k]!)
+            Padding(padding: const EdgeInsets.only(bottom: 6), child: Text('· ${f['content']}', style: const TextStyle(fontSize: 14.5, height: 1.5))),
+        ]),
+      _card(null, [_empty('这些是 AI 整理的，可能有错。来源记录删掉后，对应的条目也会一起删掉。')]),
+    ]);
   }
 
   // ---------- 行为 ----------

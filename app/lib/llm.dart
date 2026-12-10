@@ -20,6 +20,9 @@ class Settings extends ChangeNotifier {
   String asrBase = '';
   String asrModel = '';
   String asrKey = '';
+  String visionModel = ''; // 看图用的模型；留空就用对话模型
+
+  String get visionModelOrDefault => visionModel.isEmpty ? llmModel : visionModel;
 
   bool get hasLlm => llmKey.isNotEmpty && llmBase.isNotEmpty && llmModel.isNotEmpty;
   bool get hasAsr => asrKey.isNotEmpty && asrBase.isNotEmpty && asrModel.isNotEmpty;
@@ -29,6 +32,7 @@ class Settings extends ChangeNotifier {
     llmModel = await store.kvGet('llm_model') ?? llmModel;
     asrBase = await store.kvGet('asr_base') ?? '';
     asrModel = await store.kvGet('asr_model') ?? '';
+    visionModel = await store.kvGet('vision_model') ?? '';
     // 密钥放在系统钥匙串里，不进数据库，也不会被导出
     llmKey = await _sec.read(key: 'llm_key') ?? '';
     asrKey = await _sec.read(key: 'asr_key') ?? '';
@@ -39,6 +43,7 @@ class Settings extends ChangeNotifier {
     await store.kvSet('llm_model', llmModel);
     await store.kvSet('asr_base', asrBase);
     await store.kvSet('asr_model', asrModel);
+    await store.kvSet('vision_model', visionModel);
     await _sec.write(key: 'llm_key', value: llmKey);
     await _sec.write(key: 'asr_key', value: asrKey);
     notifyListeners();
@@ -49,12 +54,13 @@ String _join(String base, String path) => '${base.replaceAll(RegExp(r'/+$'), '')
 String _short(String s) => s.length > 300 ? s.substring(0, 300) : s;
 
 /// 发一轮对话，要求模型返回一个 JSON 对象。
-Future<Map<String, dynamic>> chatJson(Settings cfg, String system, List<Map<String, String>> messages) async {
+/// 消息的 content 可以是字符串，也可以是带图片的数组（看图时用）。
+Future<Map<String, dynamic>> chatJson(Settings cfg, String system, List<Map<String, dynamic>> messages, {String? model}) async {
   final res = await http
       .post(Uri.parse(_join(cfg.llmBase, '/chat/completions')),
           headers: {'Authorization': 'Bearer ${cfg.llmKey}', 'Content-Type': 'application/json'},
           body: jsonEncode({
-            'model': cfg.llmModel,
+            'model': model ?? cfg.llmModel,
             'messages': [
               {'role': 'system', 'content': system},
               ...messages
@@ -90,6 +96,22 @@ const _labelSpec =
 const _episodeSpec =
     '"episode": {"what_happened": "发生了什么", "what_i_said": "用户当时说了什么、做了什么，尽量保留原话", "feeling": "当时的心情", "inner_thought": "心里其实怎么想", "people": [{"name": "称呼", "relation": "和用户的关系"}], "setting": "场合", "missing": ["还没说到的要素，取值为 what_happened、what_i_said、feeling、inner_thought"]}';
 
+const _factSpec =
+    '"facts": [{"category": "基本信息、喜好、厌恶、习惯作息、观点立场、关系、技能知识、目标计划、健康、消费 之一", "content": "关于他的一条事实，一句话，用\\"他\\"作主语", "about": "涉及的人或事物，没有则 null"}]';
+const _factRule = 'facts 只记用户明确说出或从原话中可以确定的、关于他本人的稳定事实（是什么人、喜欢和讨厌什么、有什么习惯、对某件事怎么看、和谁是什么关系、会什么、想要什么），一时的情绪和这次的事不算；没有就空数组。';
+
+/// 看聊天截图。图片随消息一起发给模型。
+String screenshotPrompt() => '''用户发来他自己的聊天记录截图（一张或连续的几张），并补充了他当时的内心想法。请把截图读出来。
+
+怎么读：
+- 聊天界面里，靠右的气泡（常见是绿色或蓝色）是用户本人发的，靠左的是对方发的。
+- 逐条照原样抄录，不要改写、不要补全、不要纠正错别字；表情用文字描述放在方括号里。看不清的写\\"[看不清]\\"，不要猜。
+- 不是聊天截图的话，messages 留空，在 summary 里说明图里是什么。
+
+只输出一个 JSON 对象：
+{"reply": "像朋友一样回他一句，口语、简短，可以点出他说的和心里想的反差；不评判、不说教", "app": "是哪个聊天软件，看不出则 null", "counterpart": {"name": "对方的称呼或备注名", "relation": "和用户的关系，看不出则 null"}, "messages": [{"who": "me 或 other", "name": "发言人的名字，群聊时填", "text": "原话"}], "my_lines": ["用户本人发的每一条原话"], "summary": "这段对话在说什么，一两句", "emotions": ["用户在这段对话里的情绪"], "topics": ["主题词，最多三个"], "phrases": ["用户本人原话里像是个人习惯的口头禅、语气词、常用表情，必须是原文里有的"], "gap": "他发出去的话和他补充的内心想法差别在哪，一句话；没有补充想法或两者一致则 null", "people": [{"name": "称呼", "relation": "和用户的关系"}], $_behaviorSpec, $_factSpec}
+behaviors 只记明确提到的身体动作和行为，没有就空数组。$_factRule''';
+
 const _behaviorSpec =
     '"behaviors": [{"state": "当时的状态或心情，如 紧张、生气、思考、开心", "action": "具体的身体动作或行为，尽量用用户原话，一条只写一个动作", "category": "表情、手势、姿态、小动作、声音、习惯行为、应对方式 之一", "body_part": "涉及的身体部位，没有则 null", "trigger": "什么情况下会这样，没说则 null"}]';
 
@@ -112,17 +134,38 @@ String treeholePrompt(int followups) => '''你是"树洞"，用户的一个只�
 安全：如果用户流露出想伤害自己或伤害别人的意思，把 crisis 设为 true，这时不要补问、不要采集，只表达关心，并建议他联系身边信得过的人或当地的紧急求助热线。
 
 只输出一个 JSON 对象，不要输出别的：
-{"reply": "你对用户说的话", "asked_followup": 这次回复里有没有补问（布尔值）, $_episodeSpec, $_behaviorSpec, $_labelSpec, "crisis": 布尔值}
+{"reply": "你对用户说的话", "asked_followup": 这次回复里有没有补问（布尔值）, $_episodeSpec, $_behaviorSpec, $_factSpec, $_labelSpec, "crisis": 布尔值}
+$_factRule
 其中 label 描述的是用户最新这条消息的语气。''';
 
 String extractPrompt() => '''下面是用户在"树洞"里的一段倾诉（可能夹有 AI 的回应）。请整理这件事的要素。
 要素只能来自用户说过的话。用户没说的填 null，不要推测，不要编。
 只输出一个 JSON 对象：
-{$_episodeSpec, $_behaviorSpec, "crisis": 用户是否流露出伤害自己或别人的意思（布尔值）}
+{$_episodeSpec, $_behaviorSpec, $_factSpec, "crisis": 用户是否流露出伤害自己或别人的意思（布尔值）}
+$_factRule
 behaviors 只记用户明确说到的身体动作、表情、姿态和习惯行为，没有就空数组。''';
+
+/// 分身对话：让模型按档案扮演用户本人。profile 是从本机数据拼出来的人格档案，role 是对面这个人的身份。
+String twinPrompt(String profile, String role) => '''你要扮演一个真实的人，用他本人的方式在微信上回消息。下面是关于他的档案，全部来自他自己的原话和记录。
+
+$profile
+
+现在给他发消息的人是他的：$role。
+
+怎么回：
+1. 你就是他本人，用第一人称。不要说自己是 AI，不要解释，不要跳出角色。
+2. 模仿他的原话：句子长短、口头禅、语气词、标点和表情的习惯、会不会连发好几条。档案里的原话样例是最重要的依据。
+3. 对不同的人他说话不一样，按他对"$role"这类人的方式来回。
+4. 像真人发微信一样短。他习惯连发几条短消息的话，就拆成几条。
+5. 档案里没有的事，按他的性格和习惯推测他会怎么回，但不要编造具体的经历、人名、时间。
+6. 他嘴上说的和心里想的常常不一样，回复写嘴上说的，另外写出他此刻心里可能的真实想法。
+
+只输出一个 JSON 对象：
+{"replies": ["他发出的消息，一条或连发的几条"], "inner": "他此刻心里的真实想法，一句话，用他的口气"}''';
 
 String classifyPrompt() => '''下面是用户对一道人格采集题目的回答，包含"说出口的话"和"心里想的"。请做分类，并像朋友一样回一句话。
 只输出一个 JSON 对象：
-{"reply": "对这个回答的一句回应，口语、简短、像朋友在微信上接话，可以点出你注意到的他说话的特点或嘴上和心里的反差；不评判、不说教、不提问", "dimensions": ["涉及的维度，从 表达习惯、对象差异、内外落差、决策、情绪、价值观、经历、当前状态 里选"], "emotions": ["回答里体现的情绪"], "topics": ["主题词，最多三个"], "people": [{"name": "称呼", "relation": "和用户的关系"}], "phrases": ["用户原话里出现的、像是个人习惯的口头禅或语气词，必须是原文里有的，没有就空数组"], "gap": "说出口的和心里想的差别在哪，一句话；两者一致或缺少其一则为 null", $_behaviorSpec, $_labelSpec}
+{"reply": "对这个回答的一句回应，口语、简短、像朋友在微信上接话，可以点出你注意到的他说话的特点或嘴上和心里的反差；不评判、不说教、不提问", "dimensions": ["涉及的维度，从 表达习惯、对象差异、内外落差、决策、情绪、价值观、经历、当前状态 里选"], "emotions": ["回答里体现的情绪"], "topics": ["主题词，最多三个"], "people": [{"name": "称呼", "relation": "和用户的关系"}], "phrases": ["用户原话里出现的、像是个人习惯的口头禅或语气词，必须是原文里有的，没有就空数组"], "gap": "说出口的和心里想的差别在哪，一句话；两者一致或缺少其一则为 null", $_behaviorSpec, $_factSpec, $_labelSpec}
+$_factRule
 其中 label 描述的是用户"说出口的话"的语气。
 behaviors 只记用户明确说到的身体动作、表情、姿态和习惯行为，没有就空数组；题目或"状态"一栏给出了状态时，state 就用它。''';

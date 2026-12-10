@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -118,7 +119,7 @@ class ChatPageState extends State<ChatPage> {
       await _typingFor(700);
       await _ai('我想慢慢认识你：你平时怎么说话、遇到事心里怎么想、不同心情下声音是什么样。时间久了，我就能记住一个很真实的你。');
       await _typingFor(700);
-      await _ai('你可以随时来跟我吐槽今天的事，也可以让我问你问题。点右下角的「+」还有更多：记下你不同状态下的动作习惯、给一句话配音等。所有内容都只存在你这台手机里。', _openers());
+      await _ai('你可以随时来跟我吐槽今天的事，也可以让我问你问题。最省事的办法是点右下角的「+」传聊天截图，再说一句当时心里怎么想的。「+」里还能记动作习惯、和你的分身聊天。所有内容都只存在你这台手机里。', _openers());
     } else if (await store.kvGet('auto_day') != today) {
       await store.kvSet('auto_day', today);
       await _typingFor(600);
@@ -371,6 +372,229 @@ class ChatPageState extends State<ChatPage> {
     ]);
   }
 
+  // ---------- 传截图：聊天记录截图，逐张配上当时的内心想法 ----------
+
+  bool _shotNoted = false;
+
+  Future<void> _startShot() async {
+    setState(() {
+      _panel = false;
+      _voiceMode = false;
+    });
+    if (_flow != null) return toast(context, '先把当前这件事做完');
+    List<XFile> picked;
+    try {
+      // 宽度压到 1400 以内，文字仍然清晰，体积小很多
+      picked = await ImagePicker().pickMultiImage(maxWidth: 1400, imageQuality: 88, limit: 9);
+    } catch (e) {
+      if (mounted) toast(context, '打不开相册：$e');
+      return;
+    }
+    if (picked.isEmpty) return;
+    final ids = <String>[];
+    for (final x in picked) {
+      ids.add(await store.saveImage(File(x.path)));
+    }
+    await _setFlow({'type': 'shot', 'queue': ids, 'cur': 0, 'group': []});
+    await _shotAsk();
+  }
+
+  /// 展示队列里的当前这张，并问心里想法。
+  Future<void> _shotAsk() async {
+    final f = _flow!;
+    final queue = (f['queue'] as List).cast<String>();
+    final cur = f['cur'] as int;
+    await _add('me', 'image', meta: {'image_id': queue[cur]});
+    final more = cur < queue.length - 1;
+    await _ai(
+        queue.length == 1
+            ? '发这些话的时候，你心里其实是怎么想的？'
+            : '第 ${cur + 1} 张（共 ${queue.length} 张）。这段对话的时候，你心里怎么想的？',
+        [
+          ('没什么特别的想法', () => _shotInput(null)),
+          if (more) ('和下一张连着，一起说', _shotChain),
+        ]);
+  }
+
+  /// 这张和下一张是同一段对话：先攒着，下一张再一起配想法。
+  Future<void> _shotChain() async {
+    final f = _flow!;
+    (f['group'] as List).add((f['queue'] as List)[f['cur'] as int]);
+    f['cur'] = (f['cur'] as int) + 1;
+    await _setFlow(f);
+    await _shotAsk();
+  }
+
+  Future<void> _shotInput(String? thought) async {
+    final f = _flow!;
+    final queue = (f['queue'] as List).cast<String>();
+    final cur = f['cur'] as int;
+    final ids = [...(f['group'] as List).cast<String>(), queue[cur]];
+    final eid = await engine.saveShot(ids, thought);
+    // 看图比较慢，放到后台；读完了再把回应发出来
+    _analyzeShot(eid);
+    if (cur < queue.length - 1) {
+      f['cur'] = cur + 1;
+      f['group'] = [];
+      await _setFlow(f);
+      return _shotAsk();
+    }
+    await _setFlow(null);
+    if (!engine.cfg.hasLlm) {
+      await _ai('截图和你的想法都存好了。AI 还没配置，所以图里的内容暂时读不出来；配好以后到「我的」里点「补跑 AI 分析」。');
+    } else if (!_shotNoted) {
+      _shotNoted = true;
+      await _ai('存好了。我在看图，读出来的对话会放到「印记」里。提醒一下：截图会发给你配置的那家 AI 服务，里面有别人的消息。');
+    } else {
+      await _ai(_pick(['存好了，我看看图。', '收到，我读一下。']));
+    }
+  }
+
+  Future<void> _analyzeShot(String entryId) async {
+    if (!engine.cfg.hasLlm) return;
+    try {
+      final reply = await engine.processJob(entryId);
+      if (reply != null && mounted) await _add('ai', 'text', text: reply);
+    } catch (e) {
+      if (mounted) await _sys('有一张截图没读出来：$e。可以稍后在「我的」里补跑分析，或检查看图模型的配置');
+    }
+  }
+
+  void _viewImage(File f) {
+    showDialog(
+      context: context,
+      builder: (ctx) => GestureDetector(
+        onTap: () => Navigator.pop(ctx),
+        child: Container(color: Colors.black, alignment: Alignment.center, child: InteractiveViewer(maxScale: 5, child: Image.file(f))),
+      ),
+    );
+  }
+
+  /// 聊天里的截图缩略图。
+  Widget _imageView(ChatItem it) {
+    return FutureBuilder<Json?>(
+      future: store.getImage(it.meta['image_id'] as String),
+      builder: (_, snap) {
+        if (snap.connectionState != ConnectionState.done) return const SizedBox(width: 130, height: 180);
+        final im = snap.data;
+        if (im == null) return _bubble(const Text('[截图已删除]', style: TextStyle(fontSize: 14, color: kSub)), Colors.white);
+        final f = store.imageFile(im);
+        return GestureDetector(
+          onTap: () => _viewImage(f),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 140, maxHeight: 240),
+              child: Image.file(f, fit: BoxFit.cover, cacheWidth: 420),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // ---------- 分身对话：AI 用你的档案扮演你，你来检验像不像 ----------
+
+  static const _roles = ['朋友', '同事', '上司', '父母', '伴侣', '陌生人'];
+
+  Future<void> _startTwin() async {
+    setState(() {
+      _panel = false;
+      _voiceMode = false;
+      _thought = false;
+    });
+    if (!engine.cfg.hasLlm) {
+      return _ai('分身要靠 AI 来扮演你，得先到「我的」里填上 AI 密钥。');
+    }
+    final n = ((await store.stats())['entries'] as int);
+    if (n < 15) {
+      await _ai('先说一声：我现在只记了你 $n 条内容，了解得还少，扮演出来多半不太像。你聊得越多、答得越多，分身就越像。');
+    }
+    await _setFlow({'type': 'twin', 'stage': 'role'});
+    await _ai('现在换我来当「你」。你想用谁的身份来跟「你」说话？也可以直接打字告诉我。', [
+      for (final r in _roles) (r, () => _twinRole(r)),
+    ]);
+  }
+
+  Future<void> _twinRole(String role) async {
+    await _setFlow({'type': 'twin', 'stage': 'chat', 'role': role, 'history': []});
+    await _sys('分身对话开始。对面是「你」，你现在是他的$role。这里说的话不会算作你本人的记录');
+  }
+
+  Future<void> _twinInput(String text) async {
+    final f = _flow!;
+    if (f['stage'] == 'role') return _twinRole(text);
+    if (f['fix'] != null) return _twinFix(text);
+    final history = (f['history'] as List).map((m) => Map<String, String>.from(m as Map)).toList()
+      ..add({'role': 'user', 'content': text});
+    setState(() => _typing = true);
+    Json res;
+    try {
+      res = await engine.twinReply(f['role'] as String, history);
+    } catch (e) {
+      setState(() => _typing = false);
+      await _sys('分身这次没回上来：$e');
+      return;
+    }
+    if (!mounted || _flow?['type'] != 'twin') return;
+    setState(() => _typing = false);
+    final replies = (res['replies'] as List).cast<String>();
+    final evalId = await store.addEval(
+        role: f['role'] as String, incoming: text, reply: replies.join('\n'), inner: res['inner'] as String?, model: engine.cfg.llmModel);
+    for (final (i, r) in replies.indexed) {
+      final last = i == replies.length - 1;
+      await _add('ai', 'twin', text: r, meta: last ? {'eval_id': evalId, 'inner': res['inner']} : null);
+    }
+    history.add({'role': 'assistant', 'content': replies.join('\n')});
+    // 只带最近的往来，免得越聊越长
+    f['history'] = history.length > 24 ? history.sublist(history.length - 24) : history;
+    await _setFlow(f);
+  }
+
+  Future<void> _rateTwin(ChatItem it, bool liked) async {
+    final id = it.meta['eval_id'] as String;
+    await store.rateEval(id, liked);
+    await _setMeta(it, 'liked', liked);
+    _refresh();
+    if (liked || _flow?['type'] != 'twin') return;
+    _flow!['fix'] = id;
+    await _setFlow(_flow);
+    await _ai('那换成是你，这句你会怎么回？打出来，我记成你的原话。', [
+      ('算了，不改', () async {
+        _flow?.remove('fix');
+        await _setFlow(_flow);
+      }),
+    ]);
+  }
+
+  /// 用户示范"我会这么回"：这是最可信的原话，存进正式记录，并替换掉对话里分身那句。
+  Future<void> _twinFix(String text) async {
+    final f = _flow!;
+    final ev = await store.getEval(f['fix'] as String);
+    f.remove('fix');
+    if (ev != null) {
+      await store.rateEval(ev['id'] as String, false, correction: text);
+      await engine.answer(
+        mode: 'correction',
+        promptText: ev['incoming'] as String,
+        said: text,
+        meta: {'addressee': ev['role'], 'twin_reply': ev['reply']},
+      );
+      final history = (f['history'] as List);
+      if (history.isNotEmpty && (history.last as Map)['role'] == 'assistant') {
+        history[history.length - 1] = {'role': 'assistant', 'content': text};
+      }
+    }
+    await _setFlow(f);
+    await _sys('记下了。这句会作为你的原话，分身以后照着学');
+  }
+
+  Future<void> _endTwin() async {
+    await _setFlow(null);
+    final s = await store.evalScore();
+    await _sys(s[0] == 0 ? '分身对话结束' : '分身对话结束。到目前为止你评过 ${s[0]} 句，其中 ${s[1]} 句像你');
+  }
+
   // ---------- 配音 ----------
 
   Future<void> _startDubbing() async {
@@ -468,14 +692,20 @@ class ChatPageState extends State<ChatPage> {
 
   // ---------- 发送入口 ----------
 
-  bool get _thoughtNow => _thought || _flow?['stage'] == 'thought';
+  bool get _thoughtNow => _thought || _flow?['stage'] == 'thought' || _flow?['type'] == 'shot';
 
   Future<void> _onText(String text) async {
     _chips = [];
-    final item = await _add('me', _thoughtNow ? 'thought' : 'text', text: text);
+    final twin = _flow?['type'] == 'twin' && _flow?['stage'] == 'chat';
+    final item = await _add('me', _thoughtNow ? 'thought' : 'text',
+        text: text, meta: twin ? {'as': _flow!['fix'] != null ? '我会这么回' : '扮演${_flow!['role']}'} : null);
     switch (_flow?['type']) {
       case 'daily':
         return _dailyInput(text: text);
+      case 'twin':
+        return _twinInput(text);
+      case 'shot':
+        return _shotInput(text);
       case 'behavior':
         return _behaviorInput(text: text);
       case 'dubbing':
@@ -488,6 +718,10 @@ class ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _onVoice(File tmp, int wallMs) async {
+    if (_flow?['type'] == 'twin' || _flow?['type'] == 'shot') {
+      tmp.delete().ignore();
+      return toast(context, _flow?['type'] == 'twin' ? '分身对话先只支持打字' : '给截图配想法先只支持打字');
+    }
     _chips = [];
     final info = await _wavInfo(tmp);
     final id = await store.saveAudio(tmp,
@@ -729,9 +963,21 @@ class ChatPageState extends State<ChatPage> {
             const Text('心里话', style: TextStyle(fontSize: 11, color: kThoughtInk)),
             _bubble(Text(it.text ?? '', style: const TextStyle(fontSize: 16, color: kThoughtInk, height: 1.5)), kThought),
           ]));
+    } else if (it.kind == 'twin') {
+      body = _twinRow(it);
+    } else if (it.kind == 'image') {
+      body = _msgRow(true, _imageView(it));
     } else {
       final me = it.who == 'me';
-      body = _msgRow(me, _bubble(Text(it.text ?? '', style: const TextStyle(fontSize: 16, color: kInk, height: 1.5)), me ? kGreen : Colors.white));
+      final bubble = _bubble(Text(it.text ?? '', style: const TextStyle(fontSize: 16, color: kInk, height: 1.5)), me ? kGreen : Colors.white);
+      body = _msgRow(
+          me,
+          it.meta['as'] == null
+              ? bubble
+              : Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  Text('${it.meta['as']}', style: const TextStyle(fontSize: 11, color: kSub)),
+                  bubble,
+                ]));
     }
     return Column(children: [
       if (idx == 0 && _historyDone && _items.length > 30)
@@ -742,6 +988,52 @@ class ChatPageState extends State<ChatPage> {
             child: Text(fmtTime(DateTime.fromMillisecondsSinceEpoch(it.t)), style: const TextStyle(fontSize: 12, color: kSub))),
       body,
     ]);
+  }
+
+  /// 分身说的话：头像是「分」，最后一条下面有心里话和「像我 / 不像我」。
+  Widget _twinRow(ChatItem it) {
+    final liked = it.meta['liked'];
+    Widget btn(String t, bool v) => GestureDetector(
+          onTap: () => _rateTwin(it, v),
+          child: Container(
+            margin: const EdgeInsets.only(right: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 3.5),
+            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(13), border: Border.all(color: const Color(0xFFD8D8D8))),
+            child: Text(t, style: const TextStyle(fontSize: 12.5, color: Color(0xFF333333))),
+          ),
+        );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Container(
+          width: 40,
+          height: 40,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(5),
+              gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF9B8AE0), Color(0xFF5C4BB0)])),
+          child: const Text('分', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600)),
+        ),
+        const SizedBox(width: 9),
+        Flexible(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            _bubble(Text(it.text ?? '', style: const TextStyle(fontSize: 16, color: kInk, height: 1.5)), Colors.white),
+            if (it.meta['inner'] != null)
+              Padding(
+                  padding: const EdgeInsets.only(top: 4, left: 2),
+                  child: Text('心里：${it.meta['inner']}', style: const TextStyle(fontSize: 12.5, color: kThoughtInk, height: 1.4))),
+            if (it.meta['eval_id'] != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: liked == null
+                    ? Row(mainAxisSize: MainAxisSize.min, children: [btn('像我', true), btn('不像我', false)])
+                    : Tag(liked == true ? '像我' : '不像我', color: liked == true ? kGreenDk : const Color(0xFF888888), bg: liked == true ? const Color(0xFFE7F8EE) : const Color(0xFFE8E8E8)),
+              ),
+          ]),
+        ),
+        const SizedBox(width: 50),
+      ]),
+    );
   }
 
   Widget _avatar(bool me) => Container(
@@ -863,6 +1155,12 @@ class ChatPageState extends State<ChatPage> {
     switch (f['type']) {
       case 'daily':
         return f['stage'] == 'thought' ? '正在说：心里真实的想法' : '正在回答今日一问';
+      case 'shot':
+        return '截图：说说当时心里怎么想的';
+      case 'twin':
+        return f['stage'] == 'role'
+            ? '分身对话：先选你的身份'
+            : (f['fix'] != null ? '分身对话：打出你会怎么回' : '分身对话：对面是「你」，你是他的${f['role']}');
       case 'behavior':
         return f['stage'] == 'state' ? '记行为：先选一个状态' : '记行为：${f['state']}时身体会做什么';
       case 'dubbing':
@@ -889,9 +1187,12 @@ class ChatPageState extends State<ChatPage> {
               child: Row(children: [
                 Expanded(child: Text(hint, style: const TextStyle(fontSize: 12.5, color: kThoughtInk))),
                 if (_flow?['type'] == 'variant' && _flow?['stage'] == 'clips') link('完成', _finishVariant),
-                link(_flow != null ? '不答了' : '退出', () async {
+                link(_flow == null ? '退出' : (_flow!['type'] == 'twin' ? '结束' : '不答了'), () async {
                   if (_flow != null) {
-                    if (_flow!['type'] == 'daily') {
+                    if (_flow!['type'] == 'twin') {
+                      setState(() => _chips = []);
+                      await _endTwin();
+                    } else if (_flow!['type'] == 'daily') {
                       await _skipDaily(false);
                     } else {
                       await _setFlow(null);
@@ -991,6 +1292,7 @@ class ChatPageState extends State<ChatPage> {
 
   Widget _panelView() {
     final items = <(String, IconData, Color, VoidCallback)>[
+      ('传截图', Icons.image_outlined, const Color(0xFF2E9E8F), _startShot),
       ('今日一问', Icons.help_outline, kGreenDk, () => _askDaily()),
       (
         _thought ? '退出心里话' : '说心里话',
@@ -1006,6 +1308,7 @@ class ChatPageState extends State<ChatPage> {
         }
       ),
       ('记行为', Icons.accessibility_new, const Color(0xFFD64F8C), _startBehavior),
+      ('和分身聊', Icons.people_outline, const Color(0xFF5C4BB0), _startTwin),
       ('配音', Icons.mic_none, const Color(0xFFE6873A), _startDubbing),
       ('多种语气', Icons.graphic_eq, const Color(0xFF3A8EE6), _startVariant),
       (

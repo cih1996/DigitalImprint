@@ -9,6 +9,9 @@ import 'llm.dart';
 import 'me_page.dart';
 import 'ui.dart';
 
+/// 测试用：拿到应用正在用的 Engine。
+Engine? debugEngine;
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final store = Store();
@@ -17,6 +20,7 @@ Future<void> main() async {
   await cfg.load();
   final engine = Engine(store, cfg);
   await engine.init();
+  debugEngine = engine;
   runApp(ImprintApp(engine: engine));
 }
 

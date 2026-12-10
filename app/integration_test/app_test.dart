@@ -28,6 +28,14 @@ void main() {
       await wait(2.5);
     }
 
+    // 钥匙串在卸载应用后仍会保留，先清掉密钥，保证这里测的是没配置 AI 的情况
+    final s0 = Store();
+    await s0.open();
+    await (Settings(s0)
+          ..llmKey = ''
+          ..asrKey = '')
+        .save();
+
     await app.main();
     await wait(4);
     expect(find.text('你好，我是你的数字印记。'), findsOneWidget);
@@ -53,9 +61,15 @@ void main() {
     // 加号面板
     await t.tap(find.byIcon(Icons.add_circle_outline));
     await wait(0.6);
-    for (final name in ['今日一问', '说心里话', '记行为', '配音', '多种语气', '新话题']) {
+    for (final name in ['传截图', '今日一问', '说心里话', '记行为', '和分身聊', '配音', '多种语气', '新话题']) {
       expect(find.text(name), findsOneWidget);
     }
+    // 没配置 AI 时，分身对话如实说明用不了
+    await t.tap(find.text('和分身聊'));
+    await wait(1);
+    expect(find.textContaining('得先到「我的」里填上 AI 密钥'), findsOneWidget);
+    await t.tap(find.byIcon(Icons.add_circle_outline));
+    await wait(0.6);
     await t.tap(find.text('说心里话'));
     await wait(1);
     await say('我其实想辞职');
@@ -106,7 +120,7 @@ void main() {
     await engine.init();
     final zip = ZipDecoder().decodeBytes((await engine.export()).readAsBytesSync());
     final names = zip.files.map((f) => f.name).toSet();
-    expect(names.containsAll(['entries.jsonl', 'voice_labels.jsonl', 'tags.jsonl', 'behaviors.jsonl', 'manifest.json', 'README.md']), true);
+    expect(names.containsAll(['entries.jsonl', 'voice_labels.jsonl', 'tags.jsonl', 'behaviors.jsonl', 'facts.jsonl', 'images.jsonl', 'evals.jsonl', 'manifest.json', 'README.md']), true);
     final entries = utf8.decode(zip.findFile('entries.jsonl')!.content as List<int>).trim().split('\n');
     expect(entries.length, 4);
     expect(entries.last.contains('"state":["紧张"]'), true);
