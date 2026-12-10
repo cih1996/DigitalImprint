@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#ededed">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>数字印记</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <span class="title">数字印记</span>
+    <span id="top-sub" class="top-sub"></span>
+  </header>
+  <main id="chat"></main>
+  <footer id="bar">
+    <div id="mode-hint" hidden></div>
+    <div class="bar-row">
+      <button id="btn-voice" class="icon" aria-label="切换语音"></button>
+      <textarea id="input" rows="1" placeholder=""></textarea>
+      <button id="btn-hold" hidden>按住 说话</button>
+      <button id="btn-plus" class="icon" aria-label="更多功能"></button>
+      <button id="btn-send" hidden>发送</button>
+    </div>
+    <div id="panel" hidden></div>
+  </footer>
+</div>
+<div id="rec-mask" hidden><div class="rec-box"><div class="rec-wave"><i></i><i></i><i></i><i></i><i></i></div><div id="rec-time">0"</div><div id="rec-tip">松开 发送，上滑 取消</div></div></div>
+<div id="sheet-mask" hidden><div id="sheet"></div></div>
+<div id="toast" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+# 依赖与构建产物
+node_modules/
+dist/
+build/
+*.exe
+*.o
+*.a
+
+# 日志（约定：日志不入库）
+*.log
+logs/
+
+# 数据库与运行时文件
+*.db
+*.db-wal
+*.db-shm
+
+# 凭据与私钥（不入库）
+.env
+*.key
+*.pem
+
+# 起源的运行时文件（会话库、日志、bash 输出、发给用户的文件副本等）
+.qiyuan/chat.db*
+.qiyuan/daemon.json
+.qiyuan/compressed/
+.qiyuan/send_files/
+.qiyuan/sessionEngineLog/
+.qiyuan/bash_tasks/
+.qiyuan/.logs/
+.qiyuan/plugins/
+# 用户画像、用户资产、导入的外部记忆（可能有个人信息、账号密码）
+.qiyuan/user.md
+.qiyuan/assets/
+.qiyuan/external_memory/
+# 其余（需求、交接、任务记录、知识图谱、工作笔记）是团队的工作记录，纳入版本管理
+
+# 数字印记
+data/
+target/
+
+# 仓库是公开的：起源的工作目录整体不入库（里面有工作笔记、用户资料、密钥）
+.qiyuan/
+
+# Flutter
+app/.dart_tool/
+app/build/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/ios/Pods/
+app/ios/.symlinks/
+app/ios/Flutter/ephemeral/
+app/ios/Flutter/Flutter.framework
+app/ios/Flutter/Flutter.podspec
+app/ios/Flutter/Generated.xcconfig
+app/ios/Flutter/flutter_export_environment.sh
+**/xcuserdata/
+*.ipa

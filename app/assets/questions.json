@@ -1,0 +1,562 @@
+[
+{
+"id": "A01",
+"dimension": "A",
+"kind": "情境",
+"voice": false,
+"text": "朋友发来一张很好笑的图，你回什么？原样打出来，包括表情。"
+},
+{
+"id": "A02",
+"dimension": "A",
+"kind": "情境",
+"voice": false,
+"text": "有人发来一大段话，你看完只想简单回应，你会回什么？"
+},
+{
+"id": "A03",
+"dimension": "A",
+"kind": "回忆",
+"voice": false,
+"text": "翻一下你今天发出的最后三条消息，原样贴过来（可以打码人名）。"
+},
+{
+"id": "A04",
+"dimension": "A",
+"kind": "补全",
+"voice": false,
+"text": "别人学你说话时，最常学的一句是……"
+},
+{
+"id": "A05",
+"dimension": "A",
+"kind": "情境",
+"voice": true,
+"text": "你到了约好的地方，对方迟到二十分钟才来，一见面你第一句说什么？"
+},
+{
+"id": "A06",
+"dimension": "A",
+"kind": "回忆",
+"voice": false,
+"text": "你打字时有什么习惯？比如爱不爱用句号、会不会连发好几条、常用哪几个表情。"
+},
+{
+"id": "A07",
+"dimension": "A",
+"kind": "情境",
+"voice": true,
+"text": "接到一个陌生号码的电话，你开口第一句是什么？"
+},
+{
+"id": "A08",
+"dimension": "A",
+"kind": "情境",
+"voice": false,
+"text": "你想结束一段聊天，通常怎么收尾？"
+},
+{
+"id": "A09",
+"dimension": "A",
+"kind": "补全",
+"voice": true,
+"text": "你惊讶的时候脱口而出的是……生气的时候呢？"
+},
+{
+"id": "A10",
+"dimension": "A",
+"kind": "情境",
+"voice": true,
+"text": "用你平时的口气，给朋友讲一下你今天吃了什么。"
+},
+{
+"id": "B01",
+"dimension": "B",
+"kind": "情境",
+"voice": false,
+"text": "你今晚临时去不了一个约。分别写出你发给好朋友、上司、父母的话。"
+},
+{
+"id": "B02",
+"dimension": "B",
+"kind": "情境",
+"voice": true,
+"text": "你升职了或者有件好事。你怎么告诉最好的朋友？怎么告诉爸妈？"
+},
+{
+"id": "B03",
+"dimension": "B",
+"kind": "情境",
+"voice": false,
+"text": "你要找人借钱周转一下。对朋友怎么开口？对家人呢？"
+},
+{
+"id": "B04",
+"dimension": "B",
+"kind": "回忆",
+"voice": false,
+"text": "你在谁面前话最多？在谁面前话最少？各是为什么？"
+},
+{
+"id": "B05",
+"dimension": "B",
+"kind": "情境",
+"voice": false,
+"text": "长辈在饭桌上问你一个你不想回答的私人问题，你怎么回？"
+},
+{
+"id": "B06",
+"dimension": "B",
+"kind": "情境",
+"voice": false,
+"text": "一个不熟的同事请你帮个挺麻烦的忙，你怎么回？换成好朋友来请呢？"
+},
+{
+"id": "B07",
+"dimension": "B",
+"kind": "回忆",
+"voice": false,
+"text": "你对谁说话最不客气？为什么对这个人可以这样？"
+},
+{
+"id": "B08",
+"dimension": "B",
+"kind": "情境",
+"voice": true,
+"text": "给小孩讲道理和给大人讲道理，你的口气有什么不同？各说一句试试。"
+},
+{
+"id": "B09",
+"dimension": "B",
+"kind": "补全",
+"voice": false,
+"text": "我只会在……面前表现出脆弱的一面。"
+},
+{
+"id": "B10",
+"dimension": "B",
+"kind": "情境",
+"voice": false,
+"text": "服务员上错了菜，你怎么说？"
+},
+{
+"id": "C01",
+"dimension": "C",
+"kind": "情境",
+"voice": false,
+"text": "同事在会上把你的想法说成是他的。你当场说什么？"
+},
+{
+"id": "C02",
+"dimension": "C",
+"kind": "情境",
+"voice": false,
+"text": "朋友兴冲冲给你看他的新作品，你觉得很一般。你说什么？"
+},
+{
+"id": "C03",
+"dimension": "C",
+"kind": "情境",
+"voice": false,
+"text": "收到一份你并不喜欢的礼物，你怎么回应？"
+},
+{
+"id": "C04",
+"dimension": "C",
+"kind": "回忆",
+"voice": false,
+"text": "最近一次你嘴上说\"没事\"但其实有事，是什么情况？"
+},
+{
+"id": "C05",
+"dimension": "C",
+"kind": "情境",
+"voice": false,
+"text": "领导在下班前给你加了一个明天就要的活，你怎么回？"
+},
+{
+"id": "C06",
+"dimension": "C",
+"kind": "回忆",
+"voice": false,
+"text": "最近一次你想说却忍住没说的话是什么？为什么没说？"
+},
+{
+"id": "C07",
+"dimension": "C",
+"kind": "情境",
+"voice": false,
+"text": "有人当众夸你，你怎么接？"
+},
+{
+"id": "C08",
+"dimension": "C",
+"kind": "补全",
+"voice": false,
+"text": "我经常嘴上答应，心里其实……"
+},
+{
+"id": "C09",
+"dimension": "C",
+"kind": "情境",
+"voice": false,
+"text": "朋友向你抱怨他的伴侣，而你觉得问题在他自己。你说什么？"
+},
+{
+"id": "C10",
+"dimension": "C",
+"kind": "回忆",
+"voice": false,
+"text": "有没有一件事，你对所有人说的版本和真实的版本不一样？讲你愿意讲的部分。"
+},
+{
+"id": "D01",
+"dimension": "D",
+"kind": "二选一",
+"voice": false,
+"text": "一份稳定但没劲的工作，一份有意思但可能半年后就没了的工作，选哪个？为什么？"
+},
+{
+"id": "D02",
+"dimension": "D",
+"kind": "回忆",
+"voice": false,
+"text": "你最近做的一个比较大的决定是什么？从想到定用了多久，卡在哪？"
+},
+{
+"id": "D03",
+"dimension": "D",
+"kind": "回忆",
+"voice": false,
+"text": "你买一件比较贵的东西之前，一般会做哪些事？"
+},
+{
+"id": "D04",
+"dimension": "D",
+"kind": "二选一",
+"voice": false,
+"text": "现在拿一万，或者一年后拿一万五，选哪个？"
+},
+{
+"id": "D05",
+"dimension": "D",
+"kind": "回忆",
+"voice": false,
+"text": "有没有一个决定你至今后悔？如果重来你会怎么做？"
+},
+{
+"id": "D06",
+"dimension": "D",
+"kind": "补全",
+"voice": false,
+"text": "我拿不定主意的时候，通常会……"
+},
+{
+"id": "D07",
+"dimension": "D",
+"kind": "回忆",
+"voice": false,
+"text": "你做决定时最常问谁的意见？问了以后听不听？"
+},
+{
+"id": "D08",
+"dimension": "D",
+"kind": "二选一",
+"voice": false,
+"text": "计划好的旅行出发前一天，天气预报说大雨。照去，还是改期？"
+},
+{
+"id": "D09",
+"dimension": "D",
+"kind": "回忆",
+"voice": false,
+"text": "你拖得最久的一件事是什么？为什么一直没做？"
+},
+{
+"id": "D10",
+"dimension": "D",
+"kind": "情境",
+"voice": false,
+"text": "朋友拉你一起投一个他很看好的项目，要投的钱对你不算小数。你怎么回？"
+},
+{
+"id": "E01",
+"dimension": "E",
+"kind": "回忆",
+"voice": true,
+"text": "最近一次你真的生气是因为什么？当时说了什么？"
+},
+{
+"id": "E02",
+"dimension": "E",
+"kind": "回忆",
+"voice": false,
+"text": "什么样的小事特别容易惹到你，而别人可能觉得没什么？"
+},
+{
+"id": "E03",
+"dimension": "E",
+"kind": "回忆",
+"voice": false,
+"text": "你心情很差的时候，一般会做什么？想不想有人陪？"
+},
+{
+"id": "E04",
+"dimension": "E",
+"kind": "回忆",
+"voice": true,
+"text": "最近一次你特别开心是什么事？你第一个告诉了谁，怎么说的？"
+},
+{
+"id": "E05",
+"dimension": "E",
+"kind": "补全",
+"voice": false,
+"text": "别人看不出我在生气，因为我生气的时候会……"
+},
+{
+"id": "E06",
+"dimension": "E",
+"kind": "回忆",
+"voice": false,
+"text": "最近一次你哭是什么时候？愿意的话说说原因。"
+},
+{
+"id": "E07",
+"dimension": "E",
+"kind": "回忆",
+"voice": false,
+"text": "什么事会让你焦虑到睡不着？"
+},
+{
+"id": "E08",
+"dimension": "E",
+"kind": "情境",
+"voice": true,
+"text": "你吵架时最常说的一句话是什么？用当时的口气说一遍。"
+},
+{
+"id": "E09",
+"dimension": "E",
+"kind": "回忆",
+"voice": false,
+"text": "吵完架以后，一般是你先开口还是等对方？你怎么开口？"
+},
+{
+"id": "E10",
+"dimension": "E",
+"kind": "回忆",
+"voice": false,
+"text": "最近有什么事让你觉得被打动了？"
+},
+{
+"id": "F01",
+"dimension": "F",
+"kind": "二选一",
+"voice": false,
+"text": "钱多一倍但每周多工作二十小时，换不换？"
+},
+{
+"id": "F02",
+"dimension": "F",
+"kind": "排序",
+"voice": false,
+"text": "自由、安稳、被认可、家人、钱、健康。按对你现在的重要程度排个序，说说第一和最后一个的理由。"
+},
+{
+"id": "F03",
+"dimension": "F",
+"kind": "二选一",
+"voice": false,
+"text": "好朋友做了一件你认为不对的事，你是站他这边还是说实话？"
+},
+{
+"id": "F04",
+"dimension": "F",
+"kind": "回忆",
+"voice": false,
+"text": "你最看不惯什么样的人？"
+},
+{
+"id": "F05",
+"dimension": "F",
+"kind": "回忆",
+"voice": false,
+"text": "你最佩服的人是谁？佩服他什么？"
+},
+{
+"id": "F06",
+"dimension": "F",
+"kind": "补全",
+"voice": false,
+"text": "我可以接受很多事，但绝不能接受……"
+},
+{
+"id": "F07",
+"dimension": "F",
+"kind": "二选一",
+"voice": false,
+"text": "说一个善意的谎让对方好受，还是说实话让对方难受，你通常选哪个？举个例子。"
+},
+{
+"id": "F08",
+"dimension": "F",
+"kind": "回忆",
+"voice": false,
+"text": "你花钱最大方的地方和最抠的地方分别是什么？"
+},
+{
+"id": "F09",
+"dimension": "F",
+"kind": "回忆",
+"voice": false,
+"text": "五年前你很在意、现在不在意了的一件事是什么？"
+},
+{
+"id": "F10",
+"dimension": "F",
+"kind": "补全",
+"voice": false,
+"text": "如果不用考虑钱和别人的看法，我会去……"
+},
+{
+"id": "G01",
+"dimension": "G",
+"kind": "讲述",
+"voice": true,
+"text": "你最常讲给别人听的一个自己的故事是什么？照平时讲的样子讲一遍。"
+},
+{
+"id": "G02",
+"dimension": "G",
+"kind": "讲述",
+"voice": false,
+"text": "哪件事让你变成了现在这样的人？"
+},
+{
+"id": "G03",
+"dimension": "G",
+"kind": "讲述",
+"voice": false,
+"text": "小时候家里人最常对你说的一句话是什么？你现在怎么看这句话？"
+},
+{
+"id": "G04",
+"dimension": "G",
+"kind": "讲述",
+"voice": false,
+"text": "你人生里最难的一段时间是什么时候？怎么过来的？"
+},
+{
+"id": "G05",
+"dimension": "G",
+"kind": "讲述",
+"voice": false,
+"text": "有没有一个人改变了你的想法或方向？"
+},
+{
+"id": "G06",
+"dimension": "G",
+"kind": "讲述",
+"voice": true,
+"text": "讲一件你觉得自己做得特别漂亮的事。"
+},
+{
+"id": "G07",
+"dimension": "G",
+"kind": "讲述",
+"voice": false,
+"text": "你和现在最好的朋友是怎么认识的？"
+},
+{
+"id": "G08",
+"dimension": "G",
+"kind": "讲述",
+"voice": false,
+"text": "你的家乡和成长环境，在你身上留下了什么？"
+},
+{
+"id": "G09",
+"dimension": "G",
+"kind": "补全",
+"voice": false,
+"text": "很少有人知道，我其实……"
+},
+{
+"id": "G10",
+"dimension": "G",
+"kind": "讲述",
+"voice": false,
+"text": "有什么事是你不愿意提的？不用讲内容，只说它属于哪一类就行。"
+},
+{
+"id": "H01",
+"dimension": "H",
+"kind": "重测",
+"voice": false,
+"text": "用三个词形容现在的自己。"
+},
+{
+"id": "H02",
+"dimension": "H",
+"kind": "重测",
+"voice": false,
+"text": "你现在最想要的是什么？最怕的是什么？"
+},
+{
+"id": "H03",
+"dimension": "H",
+"kind": "重测",
+"voice": false,
+"text": "你现在每天花时间最多的三件事是什么？"
+},
+{
+"id": "H04",
+"dimension": "H",
+"kind": "重测",
+"voice": false,
+"text": "和一年前比，你觉得自己哪里变了？"
+},
+{
+"id": "H05",
+"dimension": "H",
+"kind": "重测",
+"voice": false,
+"text": "现在对你最重要的三个人是谁？"
+},
+{
+"id": "H06",
+"dimension": "H",
+"kind": "配音",
+"voice": false,
+"text": "找一条你今天发出的真实消息，原文贴上，再按当时的口气念一遍。选一下当时的心情和对象。"
+},
+{
+"id": "H07",
+"dimension": "H",
+"kind": "配音",
+"voice": false,
+"text": "今天你说过的哪句话你还记得？打出来，再重现一遍当时的语气。"
+},
+{
+"id": "H08",
+"dimension": "H",
+"kind": "多版本",
+"voice": false,
+"text": "把\"行吧\"（或你自己常说的类似的话）分别用真心同意、不耐烦、无奈三种口气各说一遍。"
+},
+{
+"id": "H09",
+"dimension": "H",
+"kind": "多版本",
+"voice": false,
+"text": "同一句\"你吃饭了吗\"，分别对伴侣或好朋友、对父母、对同事说一遍。"
+},
+{
+"id": "H10",
+"dimension": "H",
+"kind": "多版本",
+"voice": false,
+"text": "用你开心时和很累时的声音，各说一遍\"今天就到这儿吧\"。"
+}
+]

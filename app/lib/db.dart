@@ -1,0 +1,425 @@
+// 本机存储。所有数据都在手机里：一个 SQLite 文件加按年月存放的音频原件。
+//
+// 表分三类，和服务器版的数据模型一致，导出包格式也一致：
+// - 原始层（资产，只追加）：entries、audio、voice_labels、consents、question_log
+// - 提取层（模型算出来的，可以重算）：episodes、tags、people、jobs
+// - 界面用：chat（聊天窗口里显示过的每一条）、kv（设置）
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite/sqflite.dart';
+
+const appVersion = '0.1.0';
+
+typedef Row = Map<String, dynamic>;
+
+String nowIso() => DateTime.now().toUtc().toIso8601String();
+
+const _b32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+final _rnd = Random.secure();
+int _lastT = 0;
+
+/// ULID：前 10 位是毫秒时间，按字典序就是时间序。同一毫秒内连续生成时把时间加一，保证有序。
+String newId() {
+  var t = DateTime.now().millisecondsSinceEpoch;
+  if (t <= _lastT) t = _lastT + 1;
+  _lastT = t;
+  final c = List.filled(26, '');
+  for (var i = 9; i >= 0; i--) {
+    c[i] = _b32[t % 32];
+    t ~/= 32;
+  }
+  for (var i = 10; i < 26; i++) {
+    c[i] = _b32[_rnd.nextInt(32)];
+  }
+  return c.join();
+}
+
+const _ddl = [
+  '''CREATE TABLE entries(
+    id TEXT PRIMARY KEY, created_at TEXT NOT NULL, mode TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user',
+    session_id TEXT, question_id TEXT, prompt_text TEXT, said_text TEXT, thought_text TEXT,
+    input_type TEXT NOT NULL DEFAULT 'text', audio_ids TEXT NOT NULL DEFAULT '[]',
+    skipped INTEGER NOT NULL DEFAULT 0, model TEXT, app_version TEXT)''',
+  'CREATE INDEX idx_entries_session ON entries(session_id)',
+  '''CREATE TABLE audio(
+    id TEXT PRIMARY KEY, created_at TEXT NOT NULL, entry_id TEXT, path TEXT NOT NULL, mime TEXT, bytes INTEGER,
+    duration_ms INTEGER, sample_rate INTEGER, channels INTEGER, device TEXT,
+    transcript TEXT, asr_model TEXT, variant_group_id TEXT)''',
+  '''CREATE TABLE voice_labels(
+    id TEXT PRIMARY KEY, created_at TEXT NOT NULL, audio_id TEXT NOT NULL, source TEXT NOT NULL,
+    confirmed INTEGER NOT NULL DEFAULT 0, label TEXT NOT NULL, schema_version INTEGER NOT NULL DEFAULT 1, model TEXT)''',
+  'CREATE INDEX idx_labels_audio ON voice_labels(audio_id)',
+  'CREATE TABLE consents(id TEXT PRIMARY KEY, item TEXT NOT NULL, granted INTEGER NOT NULL, created_at TEXT NOT NULL)',
+  '''CREATE TABLE question_log(
+    id TEXT PRIMARY KEY, question_id TEXT NOT NULL, entry_id TEXT, skipped INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)''',
+  'CREATE TABLE episodes(session_id TEXT PRIMARY KEY, updated_at TEXT NOT NULL, data TEXT NOT NULL, model TEXT)',
+  'CREATE TABLE tags(entry_id TEXT PRIMARY KEY, updated_at TEXT NOT NULL, data TEXT NOT NULL, model TEXT)',
+  '''CREATE TABLE people(
+    name TEXT PRIMARY KEY, relation TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, mentions INTEGER NOT NULL DEFAULT 1)''',
+  'CREATE TABLE jobs(entry_id TEXT PRIMARY KEY, status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL)',
+  '''CREATE TABLE chat(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, who TEXT NOT NULL, kind TEXT NOT NULL,
+    text TEXT, audio_id TEXT, meta TEXT)''',
+  'CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT)',
+];
+
+const _jsonCols = {'audio_ids', 'label', 'data', 'meta'};
+
+Row _decode(Map<String, Object?> r) {
+  final m = Row.from(r);
+  for (final k in _jsonCols) {
+    final v = m[k];
+    if (v is String) {
+      try {
+        m[k] = jsonDecode(v);
+      } catch (_) {}
+    }
+  }
+  return m;
+}
+
+class Store {
+  late Database db;
+  late Directory root;
+
+  Future<void> open() async {
+    root = await getApplicationDocumentsDirectory();
+    db = await openDatabase(
+      p.join(root.path, 'imprint.db'),
+      version: 1,
+      onCreate: (d, v) async {
+        for (final s in _ddl) {
+          await d.execute(s);
+        }
+      },
+    );
+  }
+
+  Future<List<Row>> _q(String sql, [List<Object?> args = const []]) async =>
+      (await db.rawQuery(sql, args)).map(_decode).toList();
+
+  // ---------- 设置 ----------
+
+  Future<String?> kvGet(String k) async {
+    final r = await db.query('kv', where: 'k=?', whereArgs: [k]);
+    return r.isEmpty ? null : r.first['v'] as String?;
+  }
+
+  Future<void> kvSet(String k, String? v) =>
+      db.insert('kv', {'k': k, 'v': v}, conflictAlgorithm: ConflictAlgorithm.replace);
+
+  // ---------- 同意记录（只追加，保留变更历史） ----------
+
+  Future<void> setConsent(String item, bool granted) => db.insert(
+      'consents', {'id': newId(), 'item': item, 'granted': granted ? 1 : 0, 'created_at': nowIso()});
+
+  Future<Map<String, bool>> consents() async {
+    final rows = await _q(
+        'SELECT item, granted FROM consents c WHERE id=(SELECT MAX(id) FROM consents WHERE item=c.item)');
+    return {for (final r in rows) r['item'] as String: r['granted'] == 1};
+  }
+
+  // ---------- 原始层 ----------
+
+  Future<String> insertEntry({
+    required String mode,
+    String role = 'user',
+    String? sessionId,
+    String? questionId,
+    String? promptText,
+    String? saidText,
+    String? thoughtText,
+    String inputType = 'text',
+    List<String> audioIds = const [],
+    bool skipped = false,
+    String? model,
+  }) async {
+    final id = newId();
+    await db.insert('entries', {
+      'id': id,
+      'created_at': nowIso(),
+      'mode': mode,
+      'role': role,
+      'session_id': sessionId,
+      'question_id': questionId,
+      'prompt_text': promptText,
+      'said_text': saidText,
+      'thought_text': thoughtText,
+      'input_type': inputType,
+      'audio_ids': jsonEncode(audioIds),
+      'skipped': skipped ? 1 : 0,
+      'model': model,
+      'app_version': appVersion,
+    });
+    return id;
+  }
+
+  Future<Row?> getEntry(String id) async {
+    final r = await _q('SELECT * FROM entries WHERE id=?', [id]);
+    return r.isEmpty ? null : r.first;
+  }
+
+  Future<List<Row>> sessionEntries(String sid) =>
+      _q('SELECT * FROM entries WHERE session_id=? ORDER BY id', [sid]);
+
+  /// 记录列表，新的在前，带上音频和标注。mode 为空表示全部。
+  Future<List<Row>> entries({String? mode, String? beforeId, int limit = 50, bool userOnly = true}) async {
+    final where = <String>[];
+    final args = <Object?>[];
+    if (userOnly) where.add("role='user'");
+    if (mode != null) {
+      where.add('mode=?');
+      args.add(mode);
+    }
+    if (beforeId != null) {
+      where.add('id<?');
+      args.add(beforeId);
+    }
+    final rows = await _q(
+        'SELECT * FROM entries ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'} ORDER BY id DESC LIMIT ?',
+        [...args, limit]);
+    for (final e in rows) {
+      await expandAudio(e);
+    }
+    return rows;
+  }
+
+  Future<void> expandAudio(Row e) async {
+    final out = <Row>[];
+    for (final id in (e['audio_ids'] as List? ?? const [])) {
+      final a = await getAudio(id as String);
+      if (a != null) {
+        a['labels'] = await labels(id);
+        out.add(a);
+      }
+    }
+    e['audios'] = out;
+  }
+
+  /// 把刚录好的临时文件收进档案：audio/年/月/编号.wav。
+  Future<String> saveAudio(File tmp, {required int durationMs, int? sampleRate, int? channels, String? device}) async {
+    final id = newId();
+    final now = DateTime.now().toUtc();
+    final rel = 'audio/${now.year}/${now.month.toString().padLeft(2, '0')}/$id.wav';
+    final dest = File(p.join(root.path, rel));
+    await dest.parent.create(recursive: true);
+    await tmp.copy(dest.path);
+    await tmp.delete();
+    await db.insert('audio', {
+      'id': id,
+      'created_at': nowIso(),
+      'path': rel,
+      'mime': 'audio/wav',
+      'bytes': await dest.length(),
+      'duration_ms': durationMs,
+      'sample_rate': sampleRate,
+      'channels': channels,
+      'device': device,
+    });
+    return id;
+  }
+
+  Future<Row?> getAudio(String id) async {
+    final r = await _q('SELECT * FROM audio WHERE id=?', [id]);
+    return r.isEmpty ? null : r.first;
+  }
+
+  File audioFile(Row a) => File(p.join(root.path, a['path'] as String));
+
+  Future<void> attachAudio(String audioId, String entryId, {String? group}) => db.update(
+      'audio', {'entry_id': entryId, 'variant_group_id': group},
+      where: 'id=?', whereArgs: [audioId]);
+
+  Future<void> setTranscript(String audioId, String text, String model) =>
+      db.update('audio', {'transcript': text, 'asr_model': model}, where: 'id=?', whereArgs: [audioId]);
+
+  /// 标注只追加：AI 预填和本人确认各存一条，都保留。
+  Future<void> addLabel(String audioId, String source, bool confirmed, Map label, {String? model}) =>
+      db.insert('voice_labels', {
+        'id': newId(),
+        'created_at': nowIso(),
+        'audio_id': audioId,
+        'source': source,
+        'confirmed': confirmed ? 1 : 0,
+        'label': jsonEncode(label),
+        'model': model,
+      });
+
+  Future<List<Row>> labels(String audioId) =>
+      _q('SELECT * FROM voice_labels WHERE audio_id=? ORDER BY id', [audioId]);
+
+  /// 一段音频当前生效的标注：本人标的优先，其次 AI 猜的；同来源取最新。
+  static Row? bestLabel(List<Row> ls) {
+    Row? best;
+    for (final l in ls) {
+      if (l['source'] == 'user' || best == null || best['source'] != 'user') best = l;
+    }
+    return best;
+  }
+
+  /// 彻底删除一条记录：连同音频文件、标注和提取结果。
+  Future<void> deleteEntry(String id) async {
+    final e = await getEntry(id);
+    if (e == null) return;
+    for (final aid in (e['audio_ids'] as List? ?? const [])) {
+      final a = await getAudio(aid as String);
+      if (a != null) {
+        final f = audioFile(a);
+        if (await f.exists()) await f.delete();
+      }
+      await db.delete('voice_labels', where: 'audio_id=?', whereArgs: [aid]);
+      await db.delete('audio', where: 'id=?', whereArgs: [aid]);
+    }
+    await db.delete('entries', where: 'id=?', whereArgs: [id]);
+    await db.delete('tags', where: 'entry_id=?', whereArgs: [id]);
+    await db.delete('jobs', where: 'entry_id=?', whereArgs: [id]);
+    await db.delete('question_log', where: 'entry_id=?', whereArgs: [id]);
+    await db.rawDelete("DELETE FROM chat WHERE json_extract(meta,'\$.entry_id')=?", [id]);
+  }
+
+  // ---------- 答题日志 ----------
+
+  Future<void> logQuestion(String qid, String entryId, bool skipped) => db.insert('question_log', {
+        'id': newId(),
+        'question_id': qid,
+        'entry_id': entryId,
+        'skipped': skipped ? 1 : 0,
+        'created_at': nowIso(),
+      });
+
+  Future<List<Row>> questionLogAgg() =>
+      _q('SELECT question_id, COUNT(*) AS n, MAX(created_at) AS last FROM question_log GROUP BY question_id');
+
+  // ---------- 提取层 ----------
+
+  Future<Row?> getEpisode(String sid) async {
+    final r = await _q('SELECT * FROM episodes WHERE session_id=?', [sid]);
+    return r.isEmpty ? null : r.first;
+  }
+
+  Future<void> upsertEpisode(String sid, Map data, String model) => db.insert(
+      'episodes', {'session_id': sid, 'updated_at': nowIso(), 'data': jsonEncode(data), 'model': model},
+      conflictAlgorithm: ConflictAlgorithm.replace);
+
+  Future<List<Row>> episodes() => _q('SELECT * FROM episodes ORDER BY session_id DESC');
+
+  Future<void> upsertTags(String entryId, Map data, String model) => db.insert(
+      'tags', {'entry_id': entryId, 'updated_at': nowIso(), 'data': jsonEncode(data), 'model': model},
+      conflictAlgorithm: ConflictAlgorithm.replace);
+
+  Future<Row?> tagsFor(String entryId) async {
+    final r = await _q('SELECT * FROM tags WHERE entry_id=?', [entryId]);
+    return r.isEmpty ? null : r.first;
+  }
+
+  Future<List<Row>> allTags() => _q('SELECT * FROM tags ORDER BY entry_id');
+
+  Future<void> touchPeople(dynamic people) async {
+    if (people is! List) return;
+    for (final x in people) {
+      if (x is! Map) continue;
+      final name = (x['name'] ?? '').toString().trim();
+      if (name.isEmpty) continue;
+      final rel = x['relation']?.toString();
+      final now = nowIso();
+      final n = await db.rawUpdate(
+          'UPDATE people SET last_seen=?, mentions=mentions+1, relation=COALESCE(?, relation) WHERE name=?',
+          [now, rel, name]);
+      if (n == 0) {
+        await db.insert('people', {'name': name, 'relation': rel, 'first_seen': now, 'last_seen': now});
+      }
+    }
+  }
+
+  Future<List<Row>> people() => _q('SELECT * FROM people ORDER BY mentions DESC');
+
+  Future<void> setJob(String entryId, String status, [String? error]) => db.insert(
+      'jobs', {'entry_id': entryId, 'status': status, 'error': error, 'updated_at': nowIso()},
+      conflictAlgorithm: ConflictAlgorithm.replace);
+
+  Future<List<Row>> openJobs() => _q("SELECT * FROM jobs WHERE status!='done' ORDER BY entry_id");
+
+  // ---------- 聊天窗口 ----------
+
+  Future<int> addChat(String who, String kind, {String? text, String? audioId, Map? meta, int? t}) => db.insert('chat', {
+        't': t ?? DateTime.now().millisecondsSinceEpoch,
+        'who': who,
+        'kind': kind,
+        'text': text,
+        'audio_id': audioId,
+        'meta': meta == null ? null : jsonEncode(meta),
+      });
+
+  Future<void> updateChatMeta(int id, Map meta) =>
+      db.update('chat', {'meta': jsonEncode(meta)}, where: 'id=?', whereArgs: [id]);
+
+  /// 聊天记录，新的在前。
+  Future<List<Row>> chatPage({int? beforeId, int limit = 40}) => beforeId == null
+      ? _q('SELECT * FROM chat ORDER BY id DESC LIMIT ?', [limit])
+      : _q('SELECT * FROM chat WHERE id<? ORDER BY id DESC LIMIT ?', [beforeId, limit]);
+
+  // ---------- 统计 ----------
+
+  Future<Row> stats() async {
+    final entries = await _q("SELECT mode, question_id, skipped FROM entries WHERE role='user'");
+    final byMode = <String, int>{};
+    final byDim = <String, int>{};
+    for (final e in entries) {
+      byMode[e['mode']] = (byMode[e['mode']] ?? 0) + 1;
+      final q = e['question_id'] as String?;
+      if (q != null && q.isNotEmpty && e['skipped'] == 0) byDim[q[0]] = (byDim[q[0]] ?? 0) + 1;
+    }
+    final audios = await _q('SELECT id, duration_ms, bytes FROM audio');
+    final ls = await _q('SELECT audio_id, source, label FROM voice_labels ORDER BY id');
+    final byAudio = <String, List<Row>>{};
+    for (final l in ls) {
+      byAudio.putIfAbsent(l['audio_id'] as String, () => []).add(l);
+    }
+    var ms = 0, bytes = 0, labeled = 0;
+    final cover = <String, Map<String, List<int>>>{}; // 心情 -> 对象 -> [段数, 毫秒]
+    for (final a in audios) {
+      final d = (a['duration_ms'] as int?) ?? 0;
+      ms += d;
+      bytes += (a['bytes'] as int?) ?? 0;
+      final best = bestLabel(byAudio[a['id']] ?? const []);
+      if (best == null || best['label'] is! Map) continue;
+      labeled++;
+      final label = best['label'] as Map;
+      final who = (label['addressee'] ?? '未标').toString();
+      for (final m in (label['mood'] as List? ?? const [])) {
+        final c = cover.putIfAbsent(m.toString(), () => {}).putIfAbsent(who, () => [0, 0]);
+        c[0]++;
+        c[1] += d;
+      }
+    }
+    return {
+      'entries': entries.length,
+      'by_mode': byMode,
+      'by_dimension': byDim,
+      'audio': {'clips': audios.length, 'ms': ms, 'bytes': bytes, 'labeled': labeled},
+      'coverage': cover,
+      'episodes': (await _q('SELECT COUNT(*) AS n FROM episodes')).first['n'],
+      'open_jobs': (await openJobs()).length,
+      'db_bytes': await File(db.path).length(),
+    };
+  }
+
+  // ---------- 导出和清空 ----------
+
+  Future<List<Row>> dump(String table, String order) => _q('SELECT * FROM $table ORDER BY $order');
+
+  Future<void> wipeAll() async {
+    for (final t in [
+      'entries', 'audio', 'voice_labels', 'consents', 'question_log', 'episodes', 'tags', 'people', 'jobs', 'chat'
+    ]) {
+      await db.delete(t);
+    }
+    await db.delete('kv', where: "k IN ('flow','sid','auto_day')");
+    final d = Directory(p.join(root.path, 'audio'));
+    if (await d.exists()) await d.delete(recursive: true);
+  }
+}
