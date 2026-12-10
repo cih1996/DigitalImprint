@@ -235,12 +235,19 @@ label 描述的是用户最新这条消息的语气。''';
 
 /// 分身对话：让模型按档案扮演用户本人。profile 是从本机数据拼出来的人格档案，role 是对面这个人的身份，
 /// situation 是这次设定的情境（背景、心情、状态）。没有情境，同一句话回成什么样都说得通，也就没法判断像不像。
-String twinPrompt(String profile, String role, {String? situation}) => '''你要扮演一个真实的人，用他本人的方式在微信上回消息。下面是关于他的档案，全部来自他自己的原话和记录。
+String twinPrompt(String profile, String role, {String? situation, String? counterpart}) => '''你要扮演一个真实的人，用他本人的方式在微信上回消息。下面是关于他的档案，全部来自他自己的原话和记录。
 
 $profile
 
 现在给他发消息的人是他的：$role。
-${situation == null || situation.isEmpty ? '' : '''
+${counterpart == null || counterpart.isEmpty ? '' : '''
+
+【对面这个人】
+$counterpart
+关系的亲疏决定他说话的分寸：越亲越随便，敢开玩笑、敢损、敢敷衍、可以只回几个字；越疏远越客气，句子越完整，越不会露出真实情绪。
+他也会顺着对方的性格说话：对爱开玩笑的人会接梗，对敏感的人措辞小心，对强势的人要么少争辩要么顶回去，具体怎样按档案里他的习惯来。
+档案里标着同一个人、或者亲近程度相近的人的原话，是最该参考的。
+'''}${situation == null || situation.isEmpty ? '' : '''
 
 【他此刻的情境】
 $situation
@@ -260,6 +267,7 @@ $situation
 
 /// 给分身对话出几个情境，让用户挑。
 String twinScenePrompt(String role) => '''用户要检验 AI 扮演他像不像。接下来由用户扮演他的"$role"给"他"发消息，AI 按他的档案回。
+来找他的这个人的情况会写在下面，情境要和这个人、这层关系搭得上。
 回消息之前必须先定下"他"此刻的情境，否则没法判断像不像。请设想 3 个他生活里真实会遇到的、差别明显的情境。
 
 要求：

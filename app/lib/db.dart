@@ -59,7 +59,8 @@ const _ddl = [
   'CREATE TABLE episodes(session_id TEXT PRIMARY KEY, updated_at TEXT NOT NULL, data TEXT NOT NULL, model TEXT)',
   'CREATE TABLE tags(entry_id TEXT PRIMARY KEY, updated_at TEXT NOT NULL, data TEXT NOT NULL, model TEXT)',
   '''CREATE TABLE people(
-    name TEXT PRIMARY KEY, relation TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, mentions INTEGER NOT NULL DEFAULT 1)''',
+    name TEXT PRIMARY KEY, relation TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, mentions INTEGER NOT NULL DEFAULT 1,
+    closeness INTEGER, personality TEXT, note TEXT)''',
   'CREATE TABLE jobs(entry_id TEXT PRIMARY KEY, status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL)',
   '''CREATE TABLE chat(
     id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, who TEXT NOT NULL, kind TEXT NOT NULL,
@@ -91,7 +92,7 @@ const _behaviorsDdl = '''CREATE TABLE behaviors(
     id TEXT PRIMARY KEY, source_id TEXT NOT NULL, created_at TEXT NOT NULL, state TEXT, action TEXT NOT NULL,
     category TEXT, body_part TEXT, situation TEXT, model TEXT)''';
 
-const _jsonCols = {'audio_ids', 'label', 'data', 'meta', 'context'};
+const _jsonCols = {'audio_ids', 'label', 'data', 'meta', 'context', 'personality'};
 
 Json _decode(Map<String, Object?> r) {
   final m = Json.from(r);
@@ -115,7 +116,7 @@ class Store {
     root = dir ?? await getApplicationDocumentsDirectory();
     db = await openDatabase(
       p.join(root.path, 'imprint.db'),
-      version: 5,
+      version: 6,
       onCreate: (d, v) async {
         for (final s in _ddl) {
           await d.execute(s);
@@ -133,6 +134,12 @@ class Store {
         }
         // 第 5 版：分身的每句回复记下当时设定的情境（背景、心情、状态）
         if (from >= 3 && from < 5) await d.execute('ALTER TABLE evals ADD COLUMN context TEXT');
+        // 第 6 版：人物加上亲近程度（1 最生疏 – 10 最亲）、性格、和他怎么聊
+        if (from < 6) {
+          await d.execute('ALTER TABLE people ADD COLUMN closeness INTEGER');
+          await d.execute('ALTER TABLE people ADD COLUMN personality TEXT');
+          await d.execute('ALTER TABLE people ADD COLUMN note TEXT');
+        }
       },
     );
   }
@@ -388,6 +395,29 @@ class Store {
   }
 
   Future<List<Json>> people() => _q('SELECT * FROM people ORDER BY mentions DESC');
+
+  /// 用户亲手填的人物信息：关系、亲近程度、性格、怎么聊。只覆盖这次填了的项。
+  Future<void> upsertPerson(Map p) async {
+    final name = (p['name'] ?? '').toString().trim();
+    if (name.isEmpty) return;
+    final now = nowIso();
+    final personality = p['personality'] is List && (p['personality'] as List).isNotEmpty ? jsonEncode(p['personality']) : null;
+    final n = await db.rawUpdate(
+        'UPDATE people SET last_seen=?, relation=COALESCE(?, relation), closeness=COALESCE(?, closeness), '
+        'personality=COALESCE(?, personality), note=COALESCE(?, note) WHERE name=?',
+        [now, p['relation'], p['closeness'], personality, p['note'], name]);
+    if (n == 0) {
+      await db.insert('people', {
+        'name': name,
+        'relation': p['relation'],
+        'first_seen': now,
+        'last_seen': now,
+        'closeness': p['closeness'],
+        'personality': personality,
+        'note': p['note'],
+      });
+    }
+  }
 
   /// 用新的提取结果替换某个来源下的行为条目。list 是 [{state, action, category, body_part, trigger}]。
   Future<void> replaceBehaviors(String sourceId, dynamic list, String model, {String? defaultState}) async {

@@ -22,6 +22,8 @@ const shot = {
 };
 const twin = { replies: ['行吧', '你说了算'], inner: '懒得争了' };
 // 设了情境（很累）时分身回得不一样
+// 对面是很亲、嘴损的朋友时，回得更随便
+const twinClose = { replies: ['滚', '忙着呢'], inner: '又来烦我' };
 const twinTired = { replies: ['不去了', '累'], inner: '只想回家躺着' };
 const scenarios = { scenarios: [
   { scene: '周五晚上加班到十点，刚上地铁', mood: '烦', state: '很累' },
@@ -56,7 +58,7 @@ http.createServer((req, res) => {
         res.statusCode = 400;
         return res.end('{"error":"no image"}');
       }
-      let out = sys.includes('给他出一道题') ? question : sys.includes('设想 3 个') ? scenarios : sys.includes('聊天记录截图') ? shot : sys.includes('你要扮演一个真实的人') ? (sys.includes('【他此刻的情境】') && sys.includes('很累') ? twinTired : twin) : sys.includes('树洞"，用户的') ? treehole : sys.includes('倾诉') ? extract : classify;
+      let out = sys.includes('给他出一道题') ? question : sys.includes('设想 3 个') ? scenarios : sys.includes('聊天记录截图') ? shot : sys.includes('你要扮演一个真实的人') ? (sys.includes('【对面这个人】') && sys.includes('嘴损') ? twinClose : sys.includes('【他此刻的情境】') && sys.includes('很累') ? twinTired : twin) : sys.includes('树洞"，用户的') ? treehole : sys.includes('倾诉') ? extract : classify;
       // 测试用的暗号：检查上下文裁剪、残缺回复的修复
       const said = typeof last === 'string' ? last : '';
       if (said.startsWith('【条数】')) out = Object.assign({}, out, { reply: 'n=' + body.messages.length, asked_followup: false });

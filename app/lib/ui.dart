@@ -331,3 +331,164 @@ class _NowSheetState extends State<_NowSheet> {
     );
   }
 }
+
+
+/// 选"对面是谁"：称呼、关系、亲近程度（滑块，1 最生疏 – 10 最亲）、对方的性格、我和 TA 怎么聊。
+/// people 是已经记过的人，点一下就带出上次填的内容。返回 {name, relation, closeness, personality, note}；取消返回 null。
+Future<Map<String, dynamic>?> showPersonSheet(BuildContext context, {List<Map<String, dynamic>> people = const [], Map? init}) =>
+    showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: kBar,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(14))),
+      builder: (_) => _PersonSheet(people: people, init: init ?? const {}),
+    );
+
+String closenessLabel(int n) => n <= 2
+    ? '很生疏，客客气气'
+    : n <= 4
+        ? '不太熟，有分寸'
+        : n <= 6
+            ? '一般熟，能聊几句'
+            : n <= 8
+                ? '很熟，说话随便'
+                : '最亲近的那种，什么都能说';
+
+class _PersonSheet extends StatefulWidget {
+  const _PersonSheet({required this.people, required this.init});
+  final List<Map<String, dynamic>> people;
+  final Map init;
+  @override
+  State<_PersonSheet> createState() => _PersonSheetState();
+}
+
+class _PersonSheetState extends State<_PersonSheet> {
+  static const _relations = ['朋友', '同事', '上司', '下属', '父母', '伴侣', '孩子', '亲戚', '同学', '客户', '网友', '陌生人'];
+  static const _traits = ['爱开玩笑', '嘴损', '话多', '话少', '认真', '敏感', '强势', '温和', '慢热', '直来直去', '爱抱怨', '靠谱', '爱面子', '急性子'];
+
+  final name = TextEditingController();
+  final note = TextEditingController();
+  final extra = TextEditingController();
+  String? relation;
+  double closeness = 5;
+  bool closenessSet = false;
+  final traits = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _fill(widget.init);
+  }
+
+  void _fill(Map p) {
+    name.text = (p['name'] ?? '').toString();
+    note.text = (p['note'] ?? '').toString();
+    relation = p['relation']?.toString();
+    final c = p['closeness'];
+    final n = c is num ? c.toDouble() : double.tryParse('$c');
+    closenessSet = n != null;
+    closeness = (n ?? 5).clamp(1, 10).toDouble();
+    final t = p['personality'];
+    final all = [for (final x in (t is List ? t : [if (t != null) t])) '$x'];
+    traits
+      ..clear()
+      ..addAll(all.where(_traits.contains));
+    extra.text = all.where((x) => !_traits.contains(x)).join('、');
+  }
+
+  Widget _pill(String text, bool on, VoidCallback tap) => GestureDetector(
+        onTap: () => setState(tap),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: on ? kGreenDk : Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: on ? kGreenDk : const Color(0xFFD8D8D8)),
+          ),
+          child: Text(text, style: TextStyle(fontSize: 13.5, color: on ? Colors.white : kInk)),
+        ),
+      );
+
+  Widget _title(String t) =>
+      Padding(padding: const EdgeInsets.only(top: 14, bottom: 7), child: Text(t, style: const TextStyle(fontSize: 13, color: kSub)));
+
+  Widget _input(TextEditingController c, String hint) => TextField(
+        controller: c,
+        style: const TextStyle(fontSize: 15),
+        decoration: InputDecoration(hintText: hint, isDense: true, filled: true, fillColor: Colors.white, border: InputBorder.none),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final n = closeness.round();
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.of(context).viewInsets.bottom + 20),
+      child: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('对面是谁', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: kInk)),
+          const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text('同样是朋友，有亲有疏，性格也不一样，你对每个人说话的方式都不同。', style: TextStyle(fontSize: 12.5, color: kSub, height: 1.5))),
+          if (widget.people.isNotEmpty) ...[
+            _title('记过的人（点一下带出来）'),
+            Wrap(spacing: 7, runSpacing: 7, children: [
+              for (final p in widget.people.take(12))
+                _pill('${p['name']}${p['relation'] != null ? '（${p['relation']}）' : ''}', name.text == p['name'], () => _fill(p)),
+            ]),
+          ],
+          _title('称呼（可以不填）'),
+          _input(name, '比如 小李、我妈、王总'),
+          _title('关系'),
+          Wrap(spacing: 7, runSpacing: 7, children: [
+            for (final r in {..._relations, if (relation != null && relation!.isNotEmpty) relation!})
+              _pill(r, relation == r, () => relation = relation == r ? null : r),
+          ]),
+          _title('亲近程度：${closenessSet ? '$n / 10 · ${closenessLabel(n)}' : '拖一下滑块'}'),
+          Row(children: [
+            const Text('远', style: TextStyle(fontSize: 12.5, color: kSub)),
+            Expanded(
+              child: Slider(
+                value: closeness,
+                min: 1,
+                max: 10,
+                divisions: 9,
+                activeColor: kGreenDk,
+                onChanged: (v) => setState(() {
+                  closeness = v;
+                  closenessSet = true;
+                }),
+              ),
+            ),
+            const Text('亲', style: TextStyle(fontSize: 12.5, color: kSub)),
+          ]),
+          _title('TA 的性格'),
+          Wrap(spacing: 7, runSpacing: 7, children: [
+            for (final t in _traits) _pill(t, traits.contains(t), () => traits.contains(t) ? traits.remove(t) : traits.add(t)),
+          ]),
+          const SizedBox(height: 8),
+          _input(extra, '别的性格特点，用顿号隔开'),
+          _title('你和 TA 一般怎么聊'),
+          _input(note, '比如 互损、只聊工作、聊游戏时话多，聊感情就不接'),
+          const SizedBox(height: 16),
+          GestureDetector(
+            onTap: () {
+              final all = [...traits, ...extra.text.split(RegExp('[、，,\\s]+')).where((s) => s.trim().isNotEmpty).map((s) => s.trim())];
+              Navigator.pop(context, <String, dynamic>{
+                if (name.text.trim().isNotEmpty) 'name': name.text.trim(),
+                if (relation != null && relation!.isNotEmpty) 'relation': relation,
+                if (closenessSet) 'closeness': n,
+                if (all.isNotEmpty) 'personality': all,
+                if (note.text.trim().isNotEmpty) 'note': note.text.trim(),
+              });
+            },
+            child: Container(
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(vertical: 11),
+                decoration: BoxDecoration(color: kGreenDk, borderRadius: BorderRadius.circular(6)),
+                child: const Text('就是 TA', style: TextStyle(fontSize: 15, color: Colors.white))),
+          ),
+        ]),
+      ),
+    );
+  }
+}

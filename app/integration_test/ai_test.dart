@@ -68,6 +68,11 @@ void main() {
     await plus('和分身聊');
     expect(find.textContaining('了解得还少'), findsOneWidget);
     await t.tap(find.text('朋友'));
+    await wait(1.5);
+    // 弹出"对面是谁"：关系、亲近程度滑块、性格
+    expect(find.text('对面是谁'), findsOneWidget);
+    await t.tap(find.text('嘴损'));
+    await t.tap(find.text('就是 TA'));
     await wait(3);
     // 先定情境：AI 给出几个，挑一个
     await t.tap(find.textContaining('周六中午在家刚睡醒').last);
@@ -110,7 +115,7 @@ void main() {
     expect((await store.people()).any((x) => x['name'] == '小李'), true);
 
     final profile = await eng.personaProfile();
-    expect(profile.contains('对朋友说：「看情况吧」'), true);
+    expect(profile.contains('对朋友小李说：「看情况吧」'), true);
     expect(profile.contains('他周末更想自己待着'), true);
     expect(profile.contains('没说出口的想法：「其实不想去」'), true);
     expect(profile.contains('别人说：「周末出来吃饭不」 他回：「吃啥 我请」') || profile.contains('朋友说：「周末出来吃饭不」 他回：「吃啥 我请」'), true);

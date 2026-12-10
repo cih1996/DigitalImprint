@@ -113,6 +113,61 @@ class Engine {
     await store.kvSet('now', c == null ? null : jsonEncode({...c, 'at': DateTime.now().millisecondsSinceEpoch}));
   }
 
+  // ---------- 对象：对面是谁、多亲、什么性格 ----------
+  // 同样是朋友，有亲有疏，性格也各不相同，他对每个人说话的方式都不一样。
+  // 对象是一个 Map：name、relation、closeness（1 最生疏 – 10 最亲）、personality（列表）、note（和他怎么聊）。
+
+  static String closenessText(Object? c) {
+    final n = c is num ? c.round() : int.tryParse('$c');
+    if (n == null) return '';
+    return n <= 2 ? '很生疏' : n <= 4 ? '不太熟' : n <= 6 ? '一般熟' : n <= 8 ? '很熟' : '最亲近的那种';
+  }
+
+  static Json? personClean(Map? p) {
+    if (p == null) return null;
+    final c = p['closeness'];
+    final n = c is num ? c.round() : int.tryParse('$c');
+    final out = <String, dynamic>{
+      for (final k in const ['name', 'relation', 'note'])
+        if ((p[k] ?? '').toString().trim().isNotEmpty) k: p[k].toString().trim(),
+      if (n != null) 'closeness': n.clamp(1, 10),
+      if (_ctxList(p['personality']).isNotEmpty) 'personality': _ctxList(p['personality']),
+    };
+    return out.isEmpty ? null : out;
+  }
+
+  /// 写全：「小李，朋友，亲近程度 8/10（很熟）；性格：爱开玩笑、嘴损；和他聊天：互损」
+  static String personText(Map? p) {
+    final c = personClean(p);
+    if (c == null) return '';
+    return [
+      [
+        if (c['name'] != null) c['name'],
+        if (c['relation'] != null) c['relation'],
+        if (c['closeness'] != null) '亲近程度 ${c['closeness']}/10（${closenessText(c['closeness'])}）',
+      ].join('，'),
+      if (c['personality'] != null) '性格：${(c['personality'] as List).join('、')}',
+      if (c['note'] != null) '和他聊天：${c['note']}',
+    ].where((s) => s.isNotEmpty).join('；');
+  }
+
+  /// 短标签：「朋友小李（亲近 8/10、爱开玩笑）」
+  static String personBrief(Map? p) {
+    final c = personClean(p);
+    if (c == null) return '别人';
+    final head = '${c['relation'] ?? ''}${c['name'] ?? ''}';
+    final tail = [
+      if (c['closeness'] != null) '亲近 ${c['closeness']}/10',
+      ...(c['personality'] as List? ?? const []).take(3),
+    ].join('、');
+    return '${head.isEmpty ? '别人' : head}${tail.isEmpty ? '' : '（$tail）'}';
+  }
+
+  Future<void> savePerson(Map? p) async {
+    final c = personClean(p);
+    if (c != null) await store.upsertPerson(c);
+  }
+
   // ---------- AI 出题 ----------
 
   /// 让模型按已有的数据出一道带情境的题：场面、设定的心情和状态、问他会怎么回。
@@ -129,7 +184,7 @@ class Engine {
         if (e['prompt_text'] is String && e['mode'] != 'correction') (e['prompt_text'] as String).replaceAll('\n', ' ')
     ].take(15).toList();
     final facts = (await store.facts()).take(25).map((f) => '${f['content']}').toList();
-    final people = (await store.people()).take(12).map((x) => '${x['name']}${x['relation'] != null ? '（${x['relation']}）' : ''}').toList();
+    final people = (await store.people()).take(12).map(personBrief).toList();
     final v = await chatJson(cfg, questionPrompt(), [
       {
         'role': 'user',
@@ -460,12 +515,14 @@ class Engine {
   // ---------- 截图 ----------
 
   /// 存一组截图和当时的内心想法。只落盘，不等分析；分析由调用方另外触发 processJob。
-  Future<String> saveShot(List<String> imageIds, String? thought) async {
+  Future<String> saveShot(List<String> imageIds, String? thought, {Map? person}) async {
+    final who = personClean(person);
+    await savePerson(who);
     final eid = await store.insertEntry(
       mode: 'screenshot',
       thoughtText: thought == null || thought.trim().isEmpty ? null : thought.trim(),
       inputType: 'image',
-      meta: {'image_ids': imageIds},
+      meta: {'image_ids': imageIds, if (who != null) 'person': who},
     );
     for (final id in imageIds) {
       await store.attachImage(id, eid);
@@ -508,6 +565,8 @@ class Engine {
       final parts = <Map<String, dynamic>>[
         {'type': 'text', 'text': '他补充的内心想法：${e['thought_text'] ?? '（没有补充）'}'}
       ];
+      final who = personClean((e['meta'] as Map?)?['person'] as Map?);
+      if (who != null) parts[0]['text'] = '${parts[0]['text']}\n对方是（用户自己选的，以此为准）：${personText(who)}';
       for (final id in ids) {
         final im = await store.getImage(id);
         if (im == null) continue;
@@ -528,6 +587,7 @@ class Engine {
         {'role': 'user', 'content': parts}
       ], model: model);
       final r = (v.remove('reply') ?? '').toString().trim();
+      if (who != null) v['counterpart'] = {...(v['counterpart'] is Map ? v['counterpart'] as Map : const {}), ...who};
       await store.upsertTags(entryId, v, model);
       final cp = v['counterpart'];
       await store.touchPeople([if (cp is Map && cp['name'] != null) cp, ...(v['people'] as List? ?? const [])]);
@@ -629,7 +689,8 @@ class Engine {
       final c = ctxShort(entryCtx(e), sceneMax: 40);
       if (c.isNotEmpty && e['mode'] != 'correction') q = q == null ? c : '$c；$q';
       if (e['mode'] == 'correction' && s != null) {
-        final who = e['meta'] is Map ? (e['meta'] as Map)['addressee'] : null;
+        final m = e['meta'] is Map ? e['meta'] as Map : const {};
+        final who = m['person'] is Map ? personBrief(m['person'] as Map) : m['addressee'];
         fixes.add('- ${c.isEmpty ? '' : '（$c）'}${who ?? '别人'}说：「${cut(q, 80)}」 他回：「${cut(s)}」');
       } else if (s != null && t != null) {
         inner.add('- ${q == null ? '' : '（${cut(q, 90)}）'}嘴上说：「${cut(s)}」 心里想：「${cut(t)}」');
@@ -644,12 +705,14 @@ class Engine {
     if (inner.isNotEmpty) b.writeln('【嘴上和心里】\n${inner.take(25).join('\n')}');
 
     final allTags = await store.allTags();
+    final known = {for (final x in await store.people()) x['name']: x};
     final shotLines = <String>[];
     for (final t in allTags.reversed) {
       final d = t['data'];
       if (d is! Map || d['my_lines'] is! List) continue;
       final cp = d['counterpart'] is Map ? d['counterpart'] as Map : const {};
-      final who = cp['relation'] ?? cp['name'] ?? '别人';
+      // 对方是记过的人，就带上亲近程度和性格
+      final who = personBrief({...?(known[cp['name']] as Map?), for (final e in cp.entries) if (e.value != null) e.key: e.value});
       for (final l in (d['my_lines'] as List).take(8)) {
         shotLines.add('- 对$who说：「${cut(l)}」');
       }
@@ -677,7 +740,7 @@ class Engine {
     if (eps.isNotEmpty) b.writeln('【最近遇到的事】\n${eps.join('\n')}');
     final people = await store.people();
     if (people.isNotEmpty) {
-      b.writeln('【他生活里的人】${people.take(15).map((x) => '${x['name']}${x['relation'] != null ? '（${x['relation']}）' : ''}').join('、')}');
+      b.writeln('【他生活里的人】\n${people.take(15).map((x) => '- ${personText(x)}').join('\n')}');
     }
     return b.isEmpty ? '（还没有任何记录）' : b.toString();
   }
@@ -685,10 +748,10 @@ class Engine {
   /// 以用户本人的口气回一条消息。history 是这次分身对话到目前为止的往来（user = 对面的人，assistant = 分身），
   /// 最后一条是对面刚发来的。sessionId 是这次分身对话的编号，内核按它记上下文。
   /// 返回 replies（一条或连发的几条）和 inner（心里话）。
-  Future<Json> twinReply(String role, List<Map<String, String>> history, {String? sessionId, Map? ctx}) async {
+  Future<Json> twinReply(String role, List<Map<String, String>> history, {String? sessionId, Map? ctx, Map? person}) async {
     final v = await _converse(
       session: 'tw_${sessionId ?? 'default'}',
-      system: twinPrompt(await personaProfile(), role, situation: ctxText(ctx, sep: '\n')),
+      system: twinPrompt(await personaProfile(), role, situation: ctxText(ctx, sep: '\n'), counterpart: personText(person)),
       history: [
         for (final m in history) {'role': m['role']!, 'content': _clip(m['content']!)}
       ],
@@ -706,10 +769,13 @@ class Engine {
   }
 
   /// 给分身对话出几个情境（背景、心情、状态）让用户挑。
-  Future<List<Json>> twinScenarios(String role) async {
+  Future<List<Json>> twinScenarios(String role, {Map? person}) async {
     final profile = await personaProfile();
     final v = await chatJson(cfg, twinScenePrompt(role), [
-      {'role': 'user', 'content': '他的档案：\n${profile.length > 3000 ? profile.substring(0, 3000) : profile}'}
+      {
+        'role': 'user',
+        'content': '${person == null ? '' : '来找他的这个人：${personText(person)}\n\n'}他的档案：\n${profile.length > 3000 ? profile.substring(0, 3000) : profile}'
+      }
     ]);
     return [
       for (final s in (v['scenarios'] as List? ?? const []))

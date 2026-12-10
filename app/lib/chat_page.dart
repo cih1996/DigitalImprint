@@ -453,10 +453,26 @@ class ChatPageState extends State<ChatPage> {
         queue.length == 1
             ? '发这些话的时候，你心里其实是怎么想的？'
             : '第 ${cur + 1} 张（共 ${queue.length} 张）。这段对话的时候，你心里怎么想的？',
-        [
-          ('没什么特别的想法', () => _shotInput(null)),
-          if (more) ('和下一张连着，一起说', _shotChain),
-        ]);
+        _shotChips(more));
+  }
+
+  List<QuickReply> _shotChips(bool more) => [
+        (_flow?['person'] == null ? '先选对方是谁' : '换个对方', _shotPerson),
+        ('没什么特别的想法', () => _shotInput(null)),
+        if (more) ('和下一张连着，一起说', _shotChain),
+      ];
+
+  /// 这张截图里对面是谁：关系、多亲、什么性格。选了以后这一批截图都按这个人记，除非再换。
+  Future<void> _shotPerson() async {
+    final p = await _pickPerson(_flow?['person'] as Map?);
+    final f = _flow;
+    if (f == null || f['type'] != 'shot') return;
+    if (p != null) {
+      f['person'] = p;
+      await _setFlow(f);
+    }
+    final more = (f['cur'] as int) < (f['queue'] as List).length - 1;
+    await _ai(p == null ? '没选也行。那这段对话的时候，你心里怎么想的？' : '好，对方是${Engine.personBrief(p)}。那这段对话的时候，你心里怎么想的？', _shotChips(more));
   }
 
   /// 这张和下一张是同一段对话：先攒着，下一张再一起配想法。
@@ -473,7 +489,7 @@ class ChatPageState extends State<ChatPage> {
     final queue = (f['queue'] as List).cast<String>();
     final cur = f['cur'] as int;
     final ids = [...(f['group'] as List).cast<String>(), queue[cur]];
-    final eid = await engine.saveShot(ids, thought);
+    final eid = await engine.saveShot(ids, thought, person: f['person'] as Map?);
     // 看图比较慢，放到后台；读完了再把回应发出来
     _analyzeShot(eid);
     if (cur < queue.length - 1) {
@@ -554,13 +570,27 @@ class ChatPageState extends State<ChatPage> {
       await _ai('先说一声：我现在只记了你 $n 条内容，了解得还少，扮演出来多半不太像。你聊得越多、答得越多，分身就越像。');
     }
     await _setFlow({'type': 'twin', 'stage': 'role'});
-    await _ai('现在换我来当「你」。你想用谁的身份来跟「你」说话？也可以直接打字告诉我。', [
-      for (final r in _roles) (r, () => _twinRole(r)),
+    final known = (await store.people()).take(5).toList();
+    await _ai('现在换我来当「你」。你想用谁的身份来跟「你」说话？选一个，接着定一下你们有多亲、TA 是什么性格。', [
+      for (final x in known) ('${x['name']}${x['relation'] != null ? '（${x['relation']}）' : ''}', () => _twinRole(x)),
+      for (final r in _roles) (r, () => _twinRole({'relation': r})),
     ]);
   }
 
-  Future<void> _twinRole(String role) async {
-    await _setFlow({'type': 'twin', 'stage': 'scene', 'role': role});
+  /// 弹出"对面是谁"：关系、亲近程度滑块、性格。填了称呼的会记进人物里，下次直接选。
+  Future<Json?> _pickPerson(Map? init) async {
+    _focus.unfocus();
+    final r = await showPersonSheet(context, people: await store.people(), init: init);
+    final p = Engine.personClean(r);
+    await engine.savePerson(p);
+    return p;
+  }
+
+  Future<void> _twinRole(Map init) async {
+    final p = await _pickPerson(init) ?? Engine.personClean(init);
+    if (p == null || _flow?['type'] != 'twin') return;
+    await _setFlow({'type': 'twin', 'stage': 'scene', 'role': p['relation'] ?? p['name'] ?? '熟人', 'person': p});
+    await _sys('对面是：${Engine.personText(p)}');
     await _twinAskScene();
   }
 
@@ -570,7 +600,7 @@ class ChatPageState extends State<ChatPage> {
     setState(() => _typing = true);
     var list = <Json>[];
     try {
-      list = await engine.twinScenarios(role);
+      list = await engine.twinScenarios(role, person: _flow!['person'] as Map?);
     } catch (_) {}
     final now = await engine.now();
     if (!mounted) return;
@@ -594,12 +624,12 @@ class ChatPageState extends State<ChatPage> {
       ..['history'] = []
       ..['sid'] = newId();
     await _setFlow(f);
-    await _sys('分身对话开始。你是他的${f['role']}，对面是「你」。\n「你」此刻：${Engine.ctxText(f['ctx'] as Map)}\n这里说的话不会算作你本人的记录');
+    await _sys('分身对话开始。你是${Engine.personBrief(f['person'] as Map?)}，对面是「你」。\n「你」此刻：${Engine.ctxText(f['ctx'] as Map)}\n这里说的话不会算作你本人的记录');
   }
 
   Future<void> _twinInput(String text) async {
     final f = _flow!;
-    if (f['stage'] == 'role') return _twinRole(text);
+    if (f['stage'] == 'role') return _twinRole({'relation': text});
     if (f['stage'] == 'scene') return _twinScene({'scene': text});
     if (f['fix'] != null) return _twinFix(text);
     final ctx = f['ctx'] as Map?;
@@ -608,7 +638,7 @@ class ChatPageState extends State<ChatPage> {
     setState(() => _typing = true);
     Json res;
     try {
-      res = await engine.twinReply(f['role'] as String, history, sessionId: f['sid'] as String?, ctx: ctx);
+      res = await engine.twinReply(f['role'] as String, history, sessionId: f['sid'] as String?, ctx: ctx, person: f['person'] as Map?);
     } catch (e) {
       setState(() => _typing = false);
       await _sys('分身这次没回上来：$e');
@@ -623,7 +653,7 @@ class ChatPageState extends State<ChatPage> {
         reply: replies.join('\n'),
         inner: res['inner'] as String?,
         model: engine.cfg.llmModel,
-        context: ctx);
+        context: {...?ctx, if (f['person'] != null) 'person': f['person']});
     for (final (i, r) in replies.indexed) {
       final last = i == replies.length - 1;
       await _add('ai', 'twin', text: r, meta: last ? {'eval_id': evalId, 'inner': res['inner'], 'ctx': Engine.ctxShort(ctx, sceneMax: 40)} : null);
@@ -1252,7 +1282,7 @@ class ChatPageState extends State<ChatPage> {
       case 'daily':
         return f['stage'] == 'thought' ? '正在说：心里真实的想法' : '正在回答今日一问';
       case 'shot':
-        return '截图：说说当时心里怎么想的';
+        return f['person'] == null ? '截图：说说当时心里怎么想的' : '截图 · 对方：${Engine.personBrief(f['person'] as Map?)}';
       case 'twin':
         if (f['stage'] == 'role') return '分身对话：先选你的身份';
         if (f['stage'] == 'scene') return '分身对话：定一下「你」此刻的情境';
@@ -1295,6 +1325,7 @@ class ChatPageState extends State<ChatPage> {
               child: Row(children: [
                 Expanded(child: Text(hint, style: const TextStyle(fontSize: 12.5, color: kThoughtInk))),
                 if (_flow?['type'] == 'variant' && _flow?['stage'] == 'clips') link('完成', _finishVariant),
+                if (_flow?['type'] == 'shot') link('选对方', _shotPerson),
                 if (_flow?['type'] == 'twin' && _flow?['stage'] == 'chat' && _flow?['fix'] == null)
                   link('换情境', () async {
                     _flow!['stage'] = 'scene';

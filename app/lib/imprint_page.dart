@@ -232,7 +232,7 @@ class ImprintPageState extends State<ImprintPage> {
         _card('常提到的人', [
           if (_people.isEmpty) _empty('还没有。'),
           Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final x in _people) Tag.gray('${x['name']}${x['relation'] != null ? '（${x['relation']}）' : ''} ×${x['mentions']}')
+            for (final x in _people) Tag.gray('${Engine.personBrief(x)} ×${x['mentions']}')
           ]),
         ]),
         _card('存储', [

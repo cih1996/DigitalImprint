@@ -137,7 +137,7 @@ void main() {
     expect((await store.facts()).map((f) => f['content']), contains('他周末更想自己待着'));
     expect((await store.people()).map((p) => p['name']), contains('小李'));
     final profile = await eng.personaProfile();
-    expect(profile, contains('对朋友说：「看情况吧」'));
+    expect(profile, contains('对朋友小李说：「看情况吧」'));
     expect(profile, contains('他周末更想自己待着'));
     expect(profile, contains('没说出口的想法：「其实不想去」'));
     expect(profile, contains('紧张时：抖腿'));
@@ -235,6 +235,37 @@ void main() {
     expect(utf8.decode(zip.findFile('facts.jsonl')!.content as List<int>), contains('他周末更想自己待着'));
   });
 
+  test('对象：同样是朋友，亲近程度和性格不同，分身和截图都带着', () async {
+    final p = {
+      'name': '阿杰',
+      'relation': '朋友',
+      'closeness': 9,
+      'personality': ['嘴损', '爱开玩笑'],
+      'note': '互损'
+    };
+    await eng.savePerson(p);
+    var row = (await store.people()).firstWhere((x) => x['name'] == '阿杰');
+    expect(Engine.personText(row), '阿杰，朋友，亲近程度 9/10（最亲近的那种）；性格：嘴损、爱开玩笑；和他聊天：互损');
+    await eng.savePerson({'name': '阿杰', 'closeness': 7}); // 只改亲近程度，别的不丢
+    row = (await store.people()).firstWhere((x) => x['name'] == '阿杰');
+    expect(row['closeness'], 7);
+    expect(row['personality'], ['嘴损', '爱开玩笑']);
+
+    final r = await eng.twinReply('朋友', [
+      {'role': 'user', 'content': '在干嘛'}
+    ], sessionId: 's3', person: p);
+    expect(r['replies'], ['滚', '忙着呢']); // 对很亲又嘴损的朋友，回得随便
+    await eng.twinEnd();
+
+    final png = File('${dir.path}/t2.png')
+      ..writeAsBytesSync(base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='));
+    final id = await eng.saveShot([await store.saveImage(png)], '懒得理他', person: {'name': '小李', 'relation': '朋友', 'closeness': 4});
+    await eng.processJob(id);
+    expect((((await store.tagsFor(id))!['data'] as Map)['counterpart'] as Map)['closeness'], 4);
+    expect(await eng.personaProfile(), contains('对朋友小李（亲近 4/10）说：「看情况吧」'));
+    expect(await eng.personaProfile(), contains('- 阿杰，朋友，亲近程度 7/10（很熟）'));
+  });
+
   test('删除截图记录：图片文件、档案条目一起删', () async {
     final shot = (await store.entries(mode: 'screenshot')).first;
     final im = await store.getImage(((shot['meta'] as Map)['image_ids'] as List).first as String);
@@ -249,11 +280,16 @@ void main() {
     await store.db.execute('DROP TABLE evals');
     await store.db.execute('DROP TABLE facts');
     await store.db.execute('DROP TABLE images');
+    for (final c in ['closeness', 'personality', 'note']) {
+      await store.db.execute('ALTER TABLE people DROP COLUMN $c');
+    }
     await store.db.execute('PRAGMA user_version = 2');
     await store.db.close();
     store = Store();
     await store.open(dir: dir);
-    expect((await store.db.rawQuery('PRAGMA user_version')).first.values.first, 5);
+    expect((await store.db.rawQuery('PRAGMA user_version')).first.values.first, 6);
+    await store.upsertPerson({'name': '阿杰', 'closeness': 8});
+    expect((await store.people()).firstWhere((x) => x['name'] == '阿杰')['closeness'], 8);
     expect(await store.evalScore(), [0, 0]);
     expect(await store.facts(), isEmpty);
     expect((await store.entries(limit: 500, userOnly: false)).length, n);
@@ -262,6 +298,9 @@ void main() {
   test('旧数据库升级：第 4 版的分身评价表补上情境一列', () async {
     await store.addEval(role: '朋友', incoming: '在吗', reply: '在');
     await store.db.execute('ALTER TABLE evals DROP COLUMN context');
+    for (final c in ['closeness', 'personality', 'note']) {
+      await store.db.execute('ALTER TABLE people DROP COLUMN $c');
+    }
     await store.db.execute('PRAGMA user_version = 4');
     await store.db.close();
     store = Store();
